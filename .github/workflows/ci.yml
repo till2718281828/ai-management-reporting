@@ -39,6 +39,13 @@ jobs:
           if python -m pipeline.run --data reissue-no-reason --previous output --out output-no-reason; then
             echo "Перевыпуск прошёл без причины изменения" && exit 1
           fi
+      - name: Бюджет без месяца должен остановить выпуск
+        run: |
+          cp -r data budget-no-month
+          grep -v '^2026-09,' data/budget.csv > budget-no-month/budget.csv
+          if python -m pipeline.run --data budget-no-month --out output-no-budget; then
+            echo "Выпуск прошёл без бюджета за месяц" && exit 1
+          fi
       - name: Стресс-тест слепой проверки, малая выборка
         run: python -m stress.run --n 21 --seed 42 --out output-stress
       - uses: actions/upload-artifact@v4
