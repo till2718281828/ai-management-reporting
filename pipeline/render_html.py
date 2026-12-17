@@ -13,14 +13,19 @@
 При перевыпуске первым идёт блок «Что изменилось с прошлой отправки» (reissue_changes): было, стало,
 изменение и причина — причины статей из reissue_reasons.csv (их даёт владелец статьи), у итогов —
 статьи, из-за которых они изменились. График помечает свои строки реестра атрибутом data-rows.
+
+Подсказка у числа: скрипт в конце страницы ставит каждому <span data-r> атрибут title — строка реестра
+(id, показатель, мера, период, источник) и формула блока из его паспорта. Разметка самого числа не меняется.
 """
 from __future__ import annotations
 
 import html
+import json
 import re
 from pathlib import Path
 
 import pandas as pd
+import yaml
 
 from pipeline.build_pl import MANAGEMENT_LINES
 from pipeline.numbers import format_number
@@ -38,6 +43,7 @@ PLAN_DEVIATION_LINES = [name for name, kind in MANAGEMENT_LINES if kind == "arti
 SIGNED_LINES = ("Выручка", "Прочие доходы и расходы")  # у остальных статей расходы показаны модулем
 NO_CAUSE = "Причина не установлена — нужен разбор с владельцем статьи."
 TONNES = "Отгрузка, т"
+PASSPORTS = Path(__file__).resolve().parents[1] / "passports"
 PER_TONNE = ("Выручка на тонну", "Себестоимость на тонну")
 
 CSS = """
@@ -56,6 +62,7 @@ h1 { font-size:24px; margin:0 0 4px; } h2 { font-size:17px; margin:32px 0 12px; 
 .tile { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
 .tile .k { color:var(--muted); font-size:13px; } .tile .v { font-size:24px; font-weight:600; margin:4px 0; white-space:nowrap; }
 .tile .d { font-size:13px; color:var(--muted); }
+span[data-r] { border-bottom:1px dotted var(--muted); cursor:help; }
 .bad { color:var(--bad); } .good { color:var(--good); }
 ol.dev { padding-left:20px; } ol.dev li { margin:0 0 12px; } ol.dev .why { color:var(--muted); }
 .table-wrap { overflow-x:auto; }
@@ -346,6 +353,31 @@ def _reissue(n: Numbers, changes: pd.DataFrame, manifest: dict) -> str:
     return intro + f'<div class="table-wrap"><table class="changes">{head}{"".join(rows)}</table></div>'
 
 
+def _hints(registry: pd.DataFrame, body: str) -> str:
+    """Скрипт подсказок: карта «id → строка реестра» для чисел страницы и формулы блоков из паспортов."""
+    shown = set(re.findall(r'data-r="([^"]*)"', body))
+    rows = registry[registry["id"].isin(shown)]
+    hints = {r.id: f"Строка реестра {r.id}: {r.indicator} · {r.measure} · {r.period}. Источник: {r.source}."
+             for r in rows.itertuples()}
+    blocks = set(re.findall(r'<section data-block="([^"]*)"', body))
+    formulas = {}
+    for path in sorted(PASSPORTS.glob("*.yaml")):
+        passport = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if passport.get("where") == "html" and passport.get("marker") in blocks:
+            formulas[passport["marker"]] = " ".join(str(passport.get("formula", "")).split())
+
+    def as_js(value: dict) -> str:
+        return json.dumps(value, ensure_ascii=False).replace("</", "<\\/")
+
+    return (f"<script>\nconst HINTS = {as_js(hints)};\nconst FORMULAS = {as_js(formulas)};\n"
+            "document.querySelectorAll('span[data-r]').forEach(function (s) {\n"
+            "  var hint = HINTS[s.dataset.r]; if (!hint) return;\n"
+            "  var block = s.closest('section[data-block]');\n"
+            "  var formula = block && FORMULAS[block.dataset.block];\n"
+            "  s.title = hint + (formula ? '\\nФормула блока: ' + formula : '');\n"
+            "  s.tabIndex = 0;\n});\n</script>")
+
+
 def render_html(out_dir: Path, registry: pd.DataFrame, commentary: pd.DataFrame, manifest: dict,
                 changes: pd.DataFrame | None = None) -> Path:
     """changes — таблица изменений перевыпуска (pipeline.reissue.reconcile); None — обычный выпуск."""
@@ -392,6 +424,7 @@ def render_html(out_dir: Path, registry: pd.DataFrame, commentary: pd.DataFrame,
 Источник: проводки по счетам РСБУ (journal.csv), разнесены по статьям правилами mapping.csv;
 SHA-256 journal.csv: {sha}…; проводки по {manifest['journal_last_date']} включительно.
 Все числа отчёта взяты из реестра чисел выпуска и сверены с ним; контроли выпуска пройдены.
+Наведите курсор на число: подсказка покажет его строку реестра, источник и формулу блока.
 {budget_note}Оговорки: затраты закрываются на счёт продаж ежемесячно без незавершённого производства;
 амортизация показана отдельной строкой, а не внутри себестоимости и управленческих расходов;
 «отклонение сверх роста выручки» — факт статьи минус база прошлого года, пересчитанная на рост выручки;
@@ -400,7 +433,8 @@ SHA-256 journal.csv: {sha}…; проводки по {manifest['journal_last_dat
 </main>"""
     page = (f'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f"<title>P&amp;L {ytd} — демо</title><style>{CSS}</style></head><body>{body}</body></html>\n")
+            f"<title>P&amp;L {ytd} — демо</title><style>{CSS}</style></head><body>{body}\n"
+            f"{_hints(registry, body)}</body></html>\n")
     path = Path(out_dir) / "index.html"
     path.write_text(page, encoding="utf-8", newline="\n")
     return path

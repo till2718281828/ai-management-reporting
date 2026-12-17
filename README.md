@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/till2718281828/ai-management-reporting/actions/workflows/ci.yml/badge.svg)](https://github.com/till2718281828/ai-management-reporting/actions/workflows/ci.yml)
 
-**[Открыть отчёт →](https://till2718281828.github.io/ai-management-reporting/)** · [Для экономистов](docs/for-finance-team.md) · [Как проверить самому](#как-проверить-самому) · [Протокол проверки агентом](docs/agent-run-v3.md) · [Второе мнение](docs/second-opinion-run.md) · [Методика](docs/methodology.md) · [English](#english)
+**[Открыть отчёт →](https://till2718281828.github.io/ai-management-reporting/)** · [Для экономистов](docs/for-finance-team.md) · [Путь одного числа](https://till2718281828.github.io/ai-management-reporting/tour/) · [Как проверить самому](#как-проверить-самому) · [Протокол проверки агентом](docs/agent-run-v3.md) · [Второе мнение](docs/second-opinion-run.md) · [Методика](docs/methodology.md) · [English](#english)
 
 Демо на синтетических, то есть вымышленных, данных. Из главной книги вымышленного завода собирается
 управленческий P&L для руководителя: факт против утверждённого бюджета и прошлого года, отгрузка в тоннах
@@ -136,9 +136,12 @@ Excel — есть паспорт: назначение, источник, фо�
   SUMIFS (в русском Excel — СУММЕСЛИМН) по листу «Ноги», а не вписанные числа. Попробуйте на листе «Маппинг» заменить статью у строки
   `20 · D · Ремонты` на «Прочие производственные»: ремонты обнулятся, прочие вырастут, а итоги не изменятся.
   Поэтому ошибку в правилах разноски ловит владелец статьи, а не сверка итогов (см. «Ограничения»).
+- **[Путь одного числа](https://till2718281828.github.io/ai-management-reporting/tour/)** — экскурсия по выпуску: чистая прибыль за 9 месяцев от проводок
+  до «ок», у каждого шага — кто его делает и настоящий файл выпуска. В отчёте у каждого числа подсказка:
+  наведите курсор — она назовёт строку реестра, источник и формулу блока.
 - **Остальные файлы выпуска** — [реестр чисел](https://till2718281828.github.io/ai-management-reporting/registry.csv),
-  [контроли](https://till2718281828.github.io/ai-management-reporting/controls.md),
-  [протокол слепой проверки](https://till2718281828.github.io/ai-management-reporting/verification.md),
+  [контроли](https://till2718281828.github.io/ai-management-reporting/controls.html),
+  [протокол слепой проверки](https://till2718281828.github.io/ai-management-reporting/verification.html),
   [манифест исходников](https://till2718281828.github.io/ai-management-reporting/manifest.json).
 - **[Протокол проверки агентом](docs/agent-run-v3.md)** — как агент без подсказки нашёл подставленную ошибку.
 - **[Второе мнение](docs/second-opinion-run.md)** — Claude, GPT и GLM на одних и тех же шести выпусках.
@@ -209,7 +212,7 @@ python -m stress.run --n 200 --seed 42   # → таблица «внесено /
 **Тесты.**
 
 ```bash
-python -m pytest -q             # → «135 passed», около полутора минут
+python -m pytest -q             # → «141 passed», около двух минут
 ```
 
 Тест пересчёта Excel-книги выполняется, если установлен LibreOffice, иначе пропускается. Все сценарии
@@ -231,7 +234,7 @@ python -m pytest -q             # → «135 passed», около полутор�
 | Путь | Что |
 |---|---|
 | `data/` | синтетика: проводки, план счетов, правила разноски, бюджет года, отгрузка в тоннах, причины отклонений; [описание компании](data/company.md) |
-| `pipeline/` | расчёт: манифест исходников, P&L на DuckDB, контроли, реестр, отчёт HTML и Excel |
+| `pipeline/` | расчёт: манифест исходников, P&L на DuckDB, контроли, реестр, отчёт HTML и Excel; сборка сайта с экскурсией |
 | `verifier/` | независимый пересчёт и протокол |
 | `docs/methodology.md` | методика — договорённость между расчётом и проверкой |
 | `.claude/` | агент слепой проверки и скилл выпуска с чек-листом приёмки для Claude Code |

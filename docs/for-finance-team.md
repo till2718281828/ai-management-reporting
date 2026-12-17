@@ -84,7 +84,9 @@
 
 ## Как посмотреть самому
 
-Без установки, в браузере: [отчёт](https://till2718281828.github.io/ai-management-reporting/),
+Без установки, в браузере: [путь одного числа](https://till2718281828.github.io/ai-management-reporting/tour/) — чистая прибыль за 9 месяцев от проводок
+до «ок», у каждого шага исполнитель и файл выпуска; [отчёт](https://till2718281828.github.io/ai-management-reporting/), где у каждого числа есть подсказка
+со строкой реестра и источником,
 [перевыпуск](https://till2718281828.github.io/ai-management-reporting/reissue/),
 [стресс-тест](https://till2718281828.github.io/ai-management-reporting/stress-test.html). Запуск у себя и
 агентом описан в README, раздел «Как проверить самому» — это часть для ИТ.

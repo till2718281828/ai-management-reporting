@@ -48,6 +48,8 @@ jobs:
           fi
       - name: Стресс-тест слепой проверки, малая выборка
         run: python -m stress.run --n 21 --seed 42 --out output-stress
+      - name: Сайт с экскурсией собирается
+        run: python -m pipeline.site --reissue output-v2 --stress output-stress --out site
       - uses: actions/upload-artifact@v4
         with:
           name: release

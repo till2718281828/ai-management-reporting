@@ -34,12 +34,8 @@ jobs:
           python -m verifier.recompute --data data/reissue --out output-v2 --previous output --previous-data data
       - name: Стресс-тест слепой проверки
         run: python -m stress.run --n 200 --seed 42 --out output-stress
-      - name: Страница
-        run: |
-          mkdir -p site/reissue
-          cp output/index.html output/report.xlsx output/registry.csv output/manifest.json output/controls.md output/verification.md site/
-          cp output-v2/index.html output-v2/report.xlsx output-v2/registry.csv output-v2/manifest.json output-v2/controls.md output-v2/verification.md site/reissue/
-          cp output-stress/stress-test.html output-stress/stress-results.csv output-stress/stress-results.json site/
+      - name: Сайт — выпуски, протоколы в HTML, экскурсия по пути одного числа
+        run: python -m pipeline.site --reissue output-v2 --stress output-stress --out site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
