@@ -22,7 +22,8 @@
 Стресс-тест на 200 искажениях показывает, где кончается автоматика: скрипт нашёл 157, все 43 пропуска
 одного рода — вместе с числом подменена ссылка на строку реестра. На шести выпусках (пять искажений
 и один чистый) агент нашёл все пять, в том числе план на месте факта, который скрипт не ловит, и не поднял
-ложной тревоги. GPT дал тот же итог, GLM в первом прогоне — пять из пяти и одну тревогу на чистом выпуске
+ложной тревоги. GPT дал тот же итог. Первый прогон GLM слепым не считается: в его пакете лежал отправленный
+выпуск, и три искажения из пяти он нашёл сравнением с ним; на чистом выпуске он поднял тревогу
 из-за пробела в методике. Шесть случаев — пример работы, а не статистика. В пакете первичного выпуска нет
 чистой копии отправленного выпуска: рядом с ней искажение видно простым сравнением файлов (найдено при
 проверке v3, Claude и GPT повторили прогон на исправленных пакетах).
@@ -73,7 +74,8 @@ AI ускоряет подготовку отчётности. Но руково
 
 **Второе мнение.** Ту же слепую проверку на тех же шести выпусках сделали GPT (OpenAI) и GLM (Zhipu AI).
 Claude и GPT на исправленных пакетах нашли пять искажений из пяти; GLM повторить не удалось (кончились
-кредиты), в первом прогоне он тоже нашёл пять из пяти. На чистом выпуске GLM запретил отправку: методика не
+кредиты). Его первый прогон слепым не считается: три искажения из пяти он нашёл сравнением с отправленным
+выпуском, который лежал в пакете, без подсказки — два. На чистом выпуске GLM запретил отправку: методика не
 говорила, почему налог на прибыль не входит в блоки отклонений. Это пробел текста, а не ошибка в числах;
 методика уточнена, отчёт не менялся → [протокол](docs/second-opinion-run.md).
 
@@ -98,8 +100,9 @@ Excel — есть паспорт: назначение, источник, фо�
 периода, подмена строки, округление, число без привязки к реестру, правка при перевыпуске без причины
 (с версии 3 — и план на месте факта). В версии 3 скрипт-проверяющий нашёл 157 из 200. Все 43 пропуска
 одного рода: вместе с числом подменена и ссылка на строку реестра, и пара «число — строка» согласована.
-Это граница автоматики, её закрывает агент: в версии 2 на выборке из пяти искажений он нашёл все пять,
-в том числе такую подмену → [протокол агента v2](docs/agent-stress-run.md).
+Это граница автоматики, её закрывает агент: в версии 3 на выборке из шести выпусков, где отправленный
+выпуск есть только в пакете перевыпуска, он нашёл все пять искажений, в том числе план на месте факта вместе
+со ссылкой → [протокол агента v3](docs/agent-stress-run-v3.md).
 
 ## Где решает человек
 
@@ -285,8 +288,9 @@ RUB 5 m or more explained by the line owner; shipments in tonnes by product and 
 A stress test plants 200 single errors of eight types, including plan shown in place of actual: the script
 verifier catches 157. All 43 misses are one kind, where the number and its registry link are swapped
 together. On six releases (five with a planted error, one clean) the Claude agent found 5 of 5 with no
-false alarm; as a second opinion GPT did the same, and GLM (first run only) found 5 of 5 but blocked the clean release
-over a gap in the methodology text, which a person then resolved. Review packets for a first release no
+false alarm; as a second opinion GPT did the same, while GLM's only run does not count as blind: its packets
+still held the sent release, and it found three of the five errors by diffing against it. GLM also blocked the
+clean release over a gap in the methodology text, which a person then resolved. Review packets for a first release no
 longer carry a clean copy of the sent release, which would give the error away by a plain file diff. Six cases illustrate the process; they are
 not statistics ([stress test](docs/stress-test.md), [agent run](docs/agent-stress-run-v3.md),
 [second opinion](docs/second-opinion-run.md)).
