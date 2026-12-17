@@ -2,7 +2,10 @@
 
 Все числа берутся из реестра (registry.csv) — здесь ничего не считается, только выбирается и
 форматируется. Причины отклонений — из data/commentary.csv (их пишет экономист; в тексте причин
-чисел нет). Нет причины — так и написано.
+чисел нет): колонка base — к чему причина, «план» или «прошлый год». Нет причины — так и написано.
+
+С бюджетом (budget.csv) первым после карточек идёт блок «Отклонения от плана», вторым — отклонения
+к прошлому году; в таблице P&L — колонки плана. С тоннами (volumes.csv) — блок «Тонны и рубли на тонну».
 
 Каждый блок страницы обёрнут в <section data-block="…">: идентификатор — имя паспорта блока
 в passports/ (назначение, источник, формула, владелец, контроли, строки реестра).
@@ -31,6 +34,11 @@ MONTHS_DATIVE = ["январю", "февралю", "марту", "апрелю",
 MONTH_LETTERS = "ЯФМАМИИАСОНД"
 DEVIATIONS_MAX = 5
 DEVIATION_FLOOR_RUB = 5_000_000  # меньшее отклонение руководителю не показываем
+PLAN_DEVIATION_LINES = [name for name, kind in MANAGEMENT_LINES if kind == "article" and name != "Налог на прибыль"]
+SIGNED_LINES = ("Выручка", "Прочие доходы и расходы")  # у остальных статей расходы показаны модулем
+NO_CAUSE = "Причина не установлена — нужен разбор с владельцем статьи."
+TONNES = "Отгрузка, т"
+PER_TONNE = ("Выручка на тонну", "Себестоимость на тонну")
 
 CSS = """
 :root { --ink:#1d2433; --muted:#5b6475; --line:#e3e6ec; --bg:#ffffff; --panel:#f6f7f9;
@@ -130,6 +138,10 @@ def _tiles(n: Numbers, month: str, month_ly: str, ytd: str, ytd_ly: str) -> str:
         period = f"{ytd} к {ytd_ly}"
         cls = _cls(n.value(line, "изменение %", period))
         detail = f'<span class="{cls}">{n.show(line, "изменение %", period, "pct|+")} %</span> к {ytd_ly}'
+        if n.has(line, "отклонение от плана %", ytd):
+            plan_cls = _cls(n.value(line, "отклонение от плана %", ytd))
+            detail = (f'план {n.show(line, "план", ytd, "mln")} млн ₽ · <span class="{plan_cls}">'
+                      f'{n.show(line, "отклонение от плана %", ytd, "pct|+")} %</span> к плану<br>' + detail)
         if line != "Выручка":
             detail += f' · рентабельность {n.show(line, "рентабельность %", ytd, "pct")} %'
         tile(f"{line}, {ytd}", f'{n.show(line, "значение", ytd, "mln")} млн ₽', detail)
@@ -174,15 +186,84 @@ def _deviations(n: Numbers, registry: pd.DataFrame, commentary: pd.DataFrame, yt
     return '<ol class="dev">' + "".join(items) + "</ol>"
 
 
+def _plan_deviations(n: Numbers, registry: pd.DataFrame, commentary: pd.DataFrame, ytd: str) -> str:
+    """Статьи, ушедшие от бюджета сильнее порога. Плюс — лучше плана для прибыли, минус — хуже."""
+    measure = "отклонение от плана"
+    dev = registry[(registry["measure"] == measure) & (registry["period"] == ytd)
+                   & registry["indicator"].isin(PLAN_DEVIATION_LINES)]
+    dev = dev[dev["value"].abs() >= DEVIATION_FLOOR_RUB]
+    dev = dev.reindex(dev["value"].abs().sort_values(ascending=False).index).head(DEVIATIONS_MAX)
+    to_plan = commentary[commentary["base"] == "план"] if "base" in commentary else commentary.iloc[0:0]
+    causes = dict(zip(to_plan["article"], to_plan["cause"]))
+    items = []
+    for article, value in zip(dev["indicator"], dev["value"]):
+        verdict = "хуже" if value < 0 else "лучше"
+        fmt = "mln" if article in SIGNED_LINES else "mln|abs"
+        cause = causes.get(article)
+        why = html.escape(cause) if cause else NO_CAUSE
+        pct = (f' ({n.show(article, "отклонение от плана %", ytd, "pct|+")} %)'
+               if n.has(article, "отклонение от плана %", ytd) else "")
+        items.append(
+            f'<li><b>{html.escape(article)}</b>: <span class="{_cls(value)}">на '
+            f'{n.show(article, measure, ytd, "mln|abs")} млн ₽ {verdict} плана</span>. '
+            f'Факт {ytd}: {n.show(article, "значение", ytd, fmt)} млн ₽, план: '
+            f'{n.show(article, "план", ytd, fmt)} млн ₽{pct}.'
+            f'<br><span class="why">{why}</span></li>')
+    if not items:
+        return "<p>Существенных отклонений от плана нет.</p>"
+    return ('<p class="note">Плюс — лучше плана для прибыли, минус — хуже; расходы показаны модулем.</p>'
+            '<ol class="dev">' + "".join(items) + "</ol>")
+
+
+def _tonnes(n: Numbers, registry: pd.DataFrame, ytd: str, ytd_ly: str) -> str:
+    """Тонны по заводу и видам продукции, выручка и себестоимость на тонну: факт, план, прошлый год."""
+    products = [i for i in dict.fromkeys(registry["indicator"]) if i.startswith(f"{TONNES} · ")]
+    has_plan = n.has(TONNES, "план", ytd)
+    head = (f"<tr><th>Показатель</th><th>{ytd_ly}</th>" + (f"<th>План {ytd}</th>" if has_plan else "")
+            + f"<th>{ytd}</th>" + ("<th>Δ к плану %</th>" if has_plan else "") + f"<th>Δ к {ytd_ly} %</th></tr>")
+
+    def pct(line: str, measure: str, period: str) -> str:
+        return n.show(line, measure, period, "pct|+") if n.has(line, measure, period) else "—"
+
+    rows = []
+    for line in [TONNES] + products + list(PER_TONNE):
+        fmt = "t" if line.startswith(TONNES) else "kpt"
+        if line == TONNES:
+            name, cls = "Отгрузка, т", ' class="sub"'
+        elif line.startswith(TONNES):
+            name, cls = line.split(" · ", 1)[1], ' class="art"'
+        else:
+            name, cls = f"{line}, тыс. ₽", ' class="sub"'
+        cells = [n.show(line, "значение", ytd_ly, fmt)]
+        if has_plan:
+            cells.append(n.show(line, "план", ytd, fmt) if n.has(line, "план", ytd) else "—")
+        cells.append(n.show(line, "значение", ytd, fmt))
+        if has_plan:
+            cells.append(pct(line, "отклонение от плана %", ytd))
+        cells.append(pct(line, "изменение %", f"{ytd} к {ytd_ly}"))
+        rows.append(f"<tr{cls}><td>{html.escape(name)}</td>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
+    note = ('<p class="note">Тонны — данные отдела сбыта. Выручка и себестоимость на тонну — по заводу в целом; '
+            "себестоимость — производственные статьи P&amp;L: материалы, персонал производства, энергия, ремонты, "
+            "прочие производственные. У себестоимости на тонну плюс в Δ % — тонна обошлась дороже.</p>")
+    return note + f'<div class="table-wrap"><table>{head}{"".join(rows)}</table></div>'
+
+
 def _table(n: Numbers, month: str, month_ly: str, ytd: str, ytd_ly: str) -> str:
-    head = (f"<tr><th>Статья, млн ₽</th><th>{ytd_ly}</th><th>{ytd}</th><th>Δ</th><th>Δ %</th>"
-            f"<th>{month_ly}</th><th>{month}</th><th>Δ %</th></tr>")
+    has_plan = n.has("Выручка", "план", ytd)
+    plan_head = f"<th>План {ytd}</th>" if has_plan else ""
+    plan_dev_head = "<th>Δ к плану</th><th>Δ к плану %</th>" if has_plan else ""
+    head = (f"<tr><th>Статья, млн ₽</th><th>{ytd_ly}</th>{plan_head}<th>{ytd}</th>{plan_dev_head}"
+            f"<th>Δ к {ytd_ly}</th><th>Δ %</th><th>{month_ly}</th><th>{month}</th><th>Δ %</th></tr>")
     rows = []
     for line, kind in MANAGEMENT_LINES:
         def change_pct(cur: str, base: str) -> str:
             period = f"{cur} к {base}"
             return n.show(line, "изменение %", period, "pct|+") if n.has(line, "изменение %", period) else "—"
-        cells = [n.show(line, "значение", ytd_ly, "mln"), n.show(line, "значение", ytd, "mln"),
+        plan = [n.show(line, "план", ytd, "mln")] if has_plan else []
+        plan_dev = ([n.show(line, "отклонение от плана", ytd, "mln|+"),
+                     n.show(line, "отклонение от плана %", ytd, "pct|+")
+                     if n.has(line, "отклонение от плана %", ytd) else "—"] if has_plan else [])
+        cells = [n.show(line, "значение", ytd_ly, "mln"), *plan, n.show(line, "значение", ytd, "mln"), *plan_dev,
                  n.show(line, "изменение", f"{ytd} к {ytd_ly}", "mln|+"), change_pct(ytd, ytd_ly),
                  n.show(line, "значение", month_ly, "mln"), n.show(line, "значение", month, "mln"),
                  change_pct(month, month_ly)]
@@ -271,6 +352,19 @@ def render_html(out_dir: Path, registry: pd.DataFrame, commentary: pd.DataFrame,
     month, month_ly, ytd, ytd_ly = _labels(registry)
     n = Numbers(registry)
     sha = manifest["sources"]["journal.csv"]["sha256"][:16]
+    plan = "" if not n.has("Выручка", "план", ytd) else f"""<section data-block="plan_deviations">
+<h2>Отклонения от плана, {ytd}</h2>
+{_plan_deviations(n, registry, commentary, ytd)}
+</section>
+"""
+    tonnes = "" if not n.has(TONNES, "значение", ytd) else f"""<section data-block="tonnes">
+<h2>Тонны и рубли на тонну, {ytd}</h2>
+{_tonnes(n, registry, ytd, ytd_ly)}
+</section>
+"""
+    budget_note = ("" if not plan else
+                   "План — утверждённый бюджет года (budget.csv), без корректировок в течение года; "
+                   "отклонение от плана — факт минус план, плюс — лучше плана для прибыли.\n")
     reissue = "" if changes is None else f"""<section data-block="reissue_changes">
 <h2>Что изменилось с прошлой отправки</h2>
 {_reissue(n, changes, manifest)}
@@ -282,11 +376,11 @@ def render_html(out_dir: Path, registry: pd.DataFrame, commentary: pd.DataFrame,
 {reissue}<section data-block="kpi_tiles">
 {_tiles(n, month, month_ly, ytd, ytd_ly)}
 </section>
-<section data-block="deviations">
+{plan}<section data-block="deviations">
 <h2>Отклонения сверх роста выручки, {ytd} к {ytd_ly}</h2>
 {_deviations(n, registry, commentary, ytd, ytd_ly)}
 </section>
-<section data-block="monthly_chart">
+{tonnes}<section data-block="monthly_chart">
 <h2>Помесячная динамика</h2>
 {_chart(registry)}
 </section>
@@ -298,7 +392,7 @@ def render_html(out_dir: Path, registry: pd.DataFrame, commentary: pd.DataFrame,
 Источник: проводки по счетам РСБУ (journal.csv), разнесены по статьям правилами mapping.csv;
 SHA-256 journal.csv: {sha}…; проводки по {manifest['journal_last_date']} включительно.
 Все числа отчёта взяты из реестра чисел выпуска и сверены с ним; контроли выпуска пройдены.
-Оговорки: затраты закрываются на счёт продаж ежемесячно без незавершённого производства;
+{budget_note}Оговорки: затраты закрываются на счёт продаж ежемесячно без незавершённого производства;
 амортизация показана отдельной строкой, а не внутри себестоимости и управленческих расходов;
 «отклонение сверх роста выручки» — факт статьи минус база прошлого года, пересчитанная на рост выручки;
 Δ % считается к модулю базы, поэтому минус всегда означает изменение в худшую для прибыли сторону.

@@ -8,6 +8,7 @@ import openpyxl
 import pandas as pd
 import pytest
 
+from pipeline.build_pl import MANAGEMENT_LINES
 from pipeline.numbers import check_report_numbers, format_number, mln, pct, report_numbers
 from pipeline.render_xlsx import render_xlsx
 from pipeline.run import run
@@ -121,7 +122,8 @@ def test_xlsx_recalculates_to_registry(release, tmp_path):
     wb = openpyxl.load_workbook(tmp_path / "report.xlsx", data_only=True)
     ws = wb["P&L"]
     months = [c.value.strftime("%Y-%m") for c in ws[3][1:] if c.value is not None]
-    monthly = registry[(registry["measure"] == "значение") & registry["period"].str.fullmatch(r"\d{4}-\d{2}")]
+    monthly = registry[(registry["measure"] == "значение") & registry["period"].str.fullmatch(r"\d{4}-\d{2}")
+                       & registry["indicator"].isin([line for line, _ in MANAGEMENT_LINES])]
     expected = monthly.set_index(["indicator", "period"])["value"]
     errors, compared = [], 0
     for row in ws.iter_rows(min_row=4):
@@ -135,3 +137,42 @@ def test_xlsx_recalculates_to_registry(release, tmp_path):
             compared += 1
     assert compared == len(expected)
     assert errors == []
+
+
+def test_xlsx_plan_and_tonnes_recalculate_to_registry(release, tmp_path):
+    """Листы «План» и «Тонны» на формулах: после пересчёта LibreOffice — те же числа, что в реестре."""
+    out, registry = release
+    soffice = find_soffice()
+    if soffice is None:
+        pytest.skip("LibreOffice не установлен")
+    subprocess.run([soffice, "--headless", "--calc", "--convert-to", "xlsx", "--outdir", str(tmp_path),
+                    str(out / "report.xlsx")], check=True, capture_output=True, timeout=300)
+    wb = openpyxl.load_workbook(tmp_path / "report.xlsx", data_only=True)
+    monthly = registry[registry["period"].str.fullmatch(r"\d{4}-\d{2}")
+                       & ~registry["indicator"].isin(["Выручка на тонну", "Себестоимость на тонну"])]
+    plan = monthly[monthly["measure"] == "план"].set_index(["indicator", "period"])["value"]
+    fact = monthly[(monthly["measure"] == "значение")].set_index(["indicator", "period"])["value"]
+    expected = {("план", k): v for k, v in plan.items()} | {("факт", k): v for k, v in fact.items()}
+    found, errors = set(), []
+    for sheet in ("План", "Тонны"):
+        ws = wb[sheet]
+        months, scenario = [], "план"
+        for row in ws.iter_rows(min_row=3):
+            label = row[0].value
+            if label in ("Статья", "Факт", "План"):
+                months = [c.value.strftime("%Y-%m") if c.value else None for c in row[1:]]
+                scenario = "факт" if label == "Факт" else "план"
+                continue
+            if not label:
+                continue
+            for month, cell in zip(months, row[1:]):
+                key = (scenario, (label, month))
+                assert not (isinstance(cell.value, str) and cell.value.startswith("#")), (sheet, label, month)
+                if month is None or key not in expected:
+                    continue
+                found.add(key)
+                if abs(cell.value - expected[key]) > 0.0005:
+                    errors.append((sheet, label, month, cell.value, expected[key]))
+    assert errors == []
+    must = {("план", k) for k in plan.index} | {("факт", k) for k in fact.index if k[0].startswith("Отгрузка, т")}
+    assert must <= found, sorted(must - found)[:5]

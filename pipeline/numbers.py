@@ -5,7 +5,8 @@
 ловится и чужое число, и потерянный знак. Число в видимом тексте без такой привязки — ошибка.
 
 Формат: пробел — разделитель тысяч, запятая — десятичный знак, «−» — минус. Суммы — в млн ₽
-с одним знаком, проценты — с одним знаком. Округление — половина вверх (как в Excel), не банковское.
+с одним знаком (mln), проценты — с одним знаком (pct), тонны — целыми (t), рубли на тонну — в тыс. ₽
+с одним знаком (kpt). Округление — половина вверх (как в Excel), не банковское.
 Флаги формата: «+» — плюс у положительных, «abs» — модуль, «neg» — сменить знак.
 """
 from __future__ import annotations
@@ -18,7 +19,9 @@ from pathlib import Path
 import pandas as pd
 
 ONE_PLACE = Decimal("0.1")
+WHOLE = Decimal(1)
 MILLION = Decimal(1_000_000)
+THOUSAND = Decimal(1_000)
 SPACES = "[   ]"
 
 NUMBER = re.compile(rf"[+−-]?\d{{1,3}}(?:{SPACES}\d{{3}})*(?:,\d+)?|[+−-]?\d+(?:,\d+)?")
@@ -33,22 +36,23 @@ NOT_NUMBERS = [
 ]
 
 
-def _round(value: Decimal) -> Decimal:
-    return value.quantize(ONE_PLACE, rounding=ROUND_HALF_UP)
+def _round(value: Decimal, step: Decimal = ONE_PLACE) -> Decimal:
+    return value.quantize(step, rounding=ROUND_HALF_UP)
 
 
 def _group(value: Decimal) -> str:
+    """Округлённое число → текст: тысячи через пробел, запятая; знаков после запятой — сколько у value."""
     sign = "−" if value < 0 else ""
-    whole, frac = f"{abs(value):.1f}".split(".")
+    whole, _, frac = f"{abs(value)}".partition(".")
     groups = []
     while whole:
         groups.insert(0, whole[-3:])
         whole = whole[:-3]
-    return f"{sign}{' '.join(groups)},{frac}"
+    return f"{sign}{' '.join(groups)}" + (f",{frac}" if frac else "")
 
 
 def _signed(text: str) -> str:
-    return f"+{text}" if not text.startswith(("−", "0,0")) else text
+    return f"+{text}" if not (text.startswith("−") or text.strip("0,") == "") else text
 
 
 def mln(value_rub: float, signed: bool = False) -> str:
@@ -62,16 +66,29 @@ def pct(value: float, signed: bool = False) -> str:
     return _signed(text) if signed else text
 
 
+def tonnes(value: float, signed: bool = False) -> str:
+    """Тонны → «21 363», целыми."""
+    text = _group(_round(Decimal(str(value)), WHOLE))
+    return _signed(text) if signed else text
+
+
+def thousands_per_tonne(value_rub: float, signed: bool = False) -> str:
+    """Рубли на тонну → «212,9» (тыс. ₽ на тонну)."""
+    text = _group(_round(Decimal(str(value_rub)) / THOUSAND))
+    return _signed(text) if signed else text
+
+
 def format_number(value: float, fmt: str) -> str:
-    """fmt = «mln» | «pct» и флаги через «|»: «+», «abs», «neg». Например «pct|neg|+»."""
+    """fmt = «mln» | «pct» | «t» | «kpt» и флаги через «|»: «+», «abs», «neg». Например «pct|neg|+»."""
     base, *flags = fmt.split("|")
     if "neg" in flags:
         value = -value
     if "abs" in flags:
         value = abs(value)
-    if base not in ("mln", "pct"):
+    formats = {"mln": mln, "pct": pct, "t": tonnes, "kpt": thousands_per_tonne}
+    if base not in formats:
         raise ValueError(f"неизвестный формат числа: {fmt}")
-    return (mln if base == "mln" else pct)(value, signed="+" in flags)
+    return formats[base](value, signed="+" in flags)
 
 
 def report_numbers(html_text: str) -> list[tuple[Decimal, str]]:

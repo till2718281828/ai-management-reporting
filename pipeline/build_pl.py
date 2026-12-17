@@ -122,3 +122,33 @@ def accounting_pl(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         GROUP BY ALL
     """).df()
     return to_wide(long, ACCOUNTING_LINES)
+
+
+BUDGET_FILE = "budget.csv"
+VOLUMES_FILE = "volumes.csv"
+
+
+def load_budget(data_dir: Path) -> pd.DataFrame | None:
+    """Бюджет года: month, article, amount (₽, знак как в P&L). Файла нет — выпуск без плана, как в v2."""
+    path = Path(data_dir) / BUDGET_FILE
+    if not path.exists():
+        return None
+    df = pd.read_csv(path, dtype={"month": str, "article": str}, encoding="utf-8-sig")
+    df["amount"] = df["amount"].astype(float)
+    return df
+
+
+def load_volumes(data_dir: Path) -> pd.DataFrame | None:
+    """Отгрузка в тоннах: month, product, scenario (факт | план), tonnes. Файла нет — выпуск без тонн."""
+    path = Path(data_dir) / VOLUMES_FILE
+    if not path.exists():
+        return None
+    df = pd.read_csv(path, dtype={"month": str, "product": str, "scenario": str}, encoding="utf-8-sig")
+    df["tonnes"] = df["tonnes"].astype(float)
+    return df
+
+
+def plan_pl(budget: pd.DataFrame) -> pd.DataFrame:
+    """Бюджет в форме P&L: строки × месяцы, итоги — нарастающей суммой статей, как у факта."""
+    long = budget.rename(columns={"article": "line", "amount": "value"})[["month", "line", "value"]]
+    return to_wide(long, MANAGEMENT_LINES)

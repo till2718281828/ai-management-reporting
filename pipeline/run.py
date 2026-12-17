@@ -20,8 +20,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from pipeline.build_pl import accounting_pl, connect, management_pl
-from pipeline.controls import run_controls, write_controls
+from pipeline.build_pl import accounting_pl, connect, load_budget, load_volumes, management_pl, plan_pl
+from pipeline.controls import run_controls, run_plan_controls, write_controls
 from pipeline.manifest import write_manifest
 from pipeline.numbers import check_report_numbers, mln
 from pipeline.registry import build_registry, mark_shown_in, write_registry
@@ -49,8 +49,11 @@ def run(data_dir: Path, out_dir: Path, inject_error: bool = False, previous: Pat
         con = connect(data_dir)
         mgmt, acct = management_pl(con), accounting_pl(con)
         errors, report = run_controls(con, mgmt, acct)
+        budget, volumes = load_budget(data_dir), load_volumes(data_dir)
+        plan_errors, plan_report = run_plan_controls(mgmt, budget, volumes)
+        errors, report = errors + plan_errors, report + plan_report
         if not errors:
-            registry = build_registry(mgmt)
+            registry = build_registry(mgmt, None if budget is None else plan_pl(budget), volumes)
             changes = None
             if prev is not None or (data_dir / REASONS_FILE).exists():
                 changes, problems = reconcile(prev.registry if prev else None, registry, load_reasons(data_dir))

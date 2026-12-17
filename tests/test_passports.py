@@ -22,8 +22,8 @@ REQUIRED = ["id", "title", "where", "marker", "purpose", "source", "formula", "o
             "rows"]
 WHERE = {"html", "xlsx", "registry"}
 OPTIONAL = {"only_on": {"reissue"}, "filter": {True}}
-# Листы книги без чисел реестра: памятка и исходные данные, на которых стоят формулы листа «P&L».
-XLSX_NOT_BLOCKS = {"Как читать", "Ноги", "Проводки", "Маппинг"}
+# Листы книги без чисел реестра: памятка и исходные данные, на которых стоят формулы листов «P&L», «План», «Тонны».
+XLSX_NOT_BLOCKS = {"Как читать", "Ноги", "Проводки", "Маппинг", "Бюджет", "Отгрузка"}
 SECTION = re.compile(r'<section data-block="([^"]*)">(.*?)</section>', re.S)
 BOUND_ID = re.compile(r'data-r="([^"]*)"')
 CHART_IDS = re.compile(r'data-rows="([^"]*)"')
@@ -159,7 +159,7 @@ def test_html_blocks_show_only_passport_rows(passports, any_release):
     """Блок выводит только строки своего паспорта; без отбора по значению — ровно их."""
     registry, page, _, _ = any_release
     blocks = html_blocks(page)
-    expected = {"kpi_tiles", "deviations", "monthly_chart", "pl_table"}
+    expected = {"kpi_tiles", "plan_deviations", "deviations", "tonnes", "monthly_chart", "pl_table"}
     if (registry["measure"] == "было при отправке").any():
         expected.add("reissue_changes")
     assert set(blocks) == expected
@@ -188,7 +188,8 @@ def test_shown_in_matches_fact_and_passports(passports, any_release):
     tokens = {rid: set(s.split(", ")) for rid, s in zip(registry["id"], registry["shown_in"])}
     html_ids = set(BOUND_ID.findall(page))
     chart_ids = set(" ".join(CHART_IDS.findall(page)).split())
-    book_ids = select_rows(passports["xlsx_pl"], registry) | changes_sheet_ids(out)
+    book_ids = changes_sheet_ids(out).union(*(select_rows(passports[p], registry)
+                                              for p in ("xlsx_pl", "xlsx_plan", "xlsx_tonnes")))
     assert chart_ids == select_rows(passports["monthly_chart"], registry), "график строит не те строки, что в паспорте"
     for rid, where in tokens.items():
         assert ("html" in where) == (rid in html_ids), f"{rid}: shown_in={where}, в отчёте {'есть' if rid in html_ids else 'нет'}"

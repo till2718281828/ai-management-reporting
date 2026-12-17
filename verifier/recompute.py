@@ -4,7 +4,7 @@
 методику (docs/methodology.md) и сама считает всё заново из исходников другим способом: pandas и
 целые копейки вместо DuckDB. Затем сверяет:
 
-1. SHA-256 исходников — с манифестом выпуска;
+1. SHA-256 исходников — с манифестом выпуска (бюджет и тонны — если они есть в выпуске или в данных);
 2. каждую строку реестра — со своим пересчётом (по ключу показатель / мера / период);
 3. каждое число отчёта HTML — со своим пересчётом, отформатированным заново;
 4. чистую прибыль каждого месяца — с оборотами счёта 99;
@@ -12,7 +12,8 @@
    значения, сравнивая свой пересчёт с реестром отправленного выпуска; «было» — из отправленного
    реестра (это то, что ушло руководителю; его SHA-256 сверяется с манифестом), а с --previous-data
    отправленный реестр ещё и пересчитывается из исходников выпуска 1; «стало» — свой пересчёт;
-   статья за месяц изменилась без причины или причина без изменения — расхождение.
+   статья за месяц изменилась без причины или причина без изменения — расхождение; изменились план или
+   тонны — расхождение: они при перевыпуске не меняются.
 
     python -m verifier.recompute --data data/reissue --out output-v2 --previous output --previous-data data
 
@@ -44,12 +45,19 @@ DEVIATION_ARTICLES = ["Материалы", "Персонал производс
                       "Коммерческие расходы", "Управленческие расходы", "Амортизация", "Проценты",
                       "Прочие доходы и расходы"]
 SOURCES = ["journal.csv", "accounts.csv", "mapping.csv", "commentary.csv"]
+PLAN_SOURCES = ["budget.csv", "volumes.csv"]   # бюджет и тонны; выпуск без них — как в v2
+TONNES = "Отгрузка, т"
+PRODUCTION = ["Материалы", "Персонал производства", "Энергия", "Ремонты", "Прочие производственные"]
+PER_TONNE = {"Выручка на тонну": (1, ["Выручка"]), "Себестоимость на тонну": (-1, PRODUCTION)}
+FROZEN = "план и тонны при перевыпуске не меняются"
 REASONS = "reissue_reasons.csv"       # причины перевыпуска; есть только у выпуска 2
 WAS, DELTA = "было при отправке", "изменение к отправке"
 REISSUE_SECTION = re.compile(r'<section data-block="reissue_changes">(.*?)</section>', re.S)
 MONTH = re.compile(r"\d{4}-\d{2}")
 KOPECK = Decimal("0.01")
 TOL_PCT = Decimal("0.05")   # реестр хранит проценты с одним знаком; ₽ сравниваются точно, в копейках
+TOL_TONNES = Decimal("0.0005")   # тонны — три знака, суммы трёхзначных чисел: точно
+TOL_PER_TONNE = Decimal("0.01")  # рубли на тонну — частное, округлённое до копейки
 SPAN = re.compile(r'<span data-r="([^"]*)" data-f="([^"]*)">([^<]*)</span>')
 # Число в видимом тексте отчёта и то, что числом не считается (docs/methodology.md, «Отображение»).
 NUMBER = re.compile(r"[+−-]?\d[\d \u00a0\u202f]*(?:,\d+)?")
@@ -101,17 +109,45 @@ def monthly_pl(data: Path) -> tuple[dict[str, dict[str, int]], dict[str, int], l
                 row = articles.setdefault(month, {})
                 row[article] = row.get(article, 0) + signed
 
-    pl = {}
-    for month in sorted(articles):
-        running, row = 0, {}
-        for line, subtotal in LINES:
-            if not subtotal:
-                running += articles[month].get(line, 0)
-                row[line] = articles[month].get(line, 0)
-            else:
-                row[line] = running
-        pl[month] = row
+    pl = {month: running_rows(articles[month]) for month in sorted(articles)}
     return pl, acc99, problems
+
+
+def running_rows(articles: dict[str, int]) -> dict[str, int]:
+    """Статьи → строки P&L с итогами: итог — сумма статей выше него."""
+    running, row = 0, {}
+    for line, subtotal in LINES:
+        if not subtotal:
+            running += articles.get(line, 0)
+            row[line] = articles.get(line, 0)
+        else:
+            row[line] = running
+    return row
+
+
+def monthly_plan(data: Path) -> dict[str, dict[str, int]] | None:
+    """{месяц: {строка: копейки}} бюджета; нет budget.csv — None."""
+    if not (data / "budget.csv").exists():
+        return None
+    budget = read_csv(data / "budget.csv")
+    articles: dict[str, dict[str, int]] = {}
+    for month, article, amount in zip(budget["month"], budget["article"], budget["amount"]):
+        row = articles.setdefault(month, {})
+        row[article] = row.get(article, 0) + kopecks(amount)
+    return {month: running_rows(row) for month, row in articles.items()}
+
+
+def monthly_tonnes(data: Path) -> tuple[list[str], dict[tuple[str, str, str], Decimal]] | None:
+    """Виды продукции в порядке файла и {(сценарий, вид, месяц): тонны}; нет volumes.csv — None."""
+    if not (data / "volumes.csv").exists():
+        return None
+    volumes = read_csv(data / "volumes.csv")
+    tonnes: dict[tuple[str, str, str], Decimal] = {}
+    for month, product, scenario, value in zip(volumes["month"], volumes["product"], volumes["scenario"],
+                                               volumes["tonnes"]):
+        key = (scenario, product, month)
+        tonnes[key] = tonnes.get(key, Decimal(0)) + Decimal(value)
+    return list(dict.fromkeys(volumes["product"])), tonnes
 
 
 def period_labels(month: str) -> tuple[str, str, str]:
@@ -136,11 +172,22 @@ def rub_equal(value: Decimal, expected: Decimal) -> bool:
 def matches(value: str, expected: Decimal, unit: str) -> bool:
     if unit == "₽":
         return rub_equal(Decimal(value), expected)
-    return abs(Decimal(value) - expected) <= TOL_PCT
+    tolerance = {"т": TOL_TONNES, "₽/т": TOL_PER_TONNE}.get(unit, TOL_PCT)
+    return abs(Decimal(value) - expected) <= tolerance
 
 
-def expected_values(pl: dict[str, dict[str, int]]) -> dict[Key, Decimal]:
-    """Все меры реестра по методике. ₽ — точные рубли, % — без округления."""
+def cents(value: Decimal) -> Decimal:
+    """Рубли на тонну, округлённые до копейки (половина вверх): из них считаются изменение и отклонение."""
+    return value.quantize(KOPECK, rounding=ROUND_HALF_UP)
+
+
+def pct_of(cur: Decimal, base: Decimal) -> Decimal | None:
+    return None if base == 0 else (cur - base) / abs(base) * 100
+
+
+def expected_values(pl: dict[str, dict[str, int]], plan: dict[str, dict[str, int]] | None = None,
+                    volumes: tuple | None = None) -> dict[Key, Decimal]:
+    """Все меры реестра по методике. ₽ — точные рубли, т — точные тонны, ₽/т и % — без округления."""
     month = max(pl)
     year, mm = int(month[:4]), int(month[5:])
     month_ly, ytd, ytd_ly = period_labels(month)
@@ -172,6 +219,77 @@ def expected_values(pl: dict[str, dict[str, int]]) -> dict[Key, Decimal]:
             for line in MARGIN_LINES:
                 exp[(line, "рентабельность %", label)] = (Decimal(totals[label][line])
                                                          / Decimal(totals[label]["Выручка"]) * 100)
+
+    ytd_months = [f"{year}-{m:02d}" for m in range(1, mm + 1)]
+    zero = running_rows({})
+    plan_totals = None
+    if plan is not None:
+        plan_totals = {month: plan.get(month, zero),
+                       ytd: {line: sum(plan.get(m, zero)[line] for m in ytd_months) for line, _ in LINES}}
+        for line, _ in LINES:
+            for m in ytd_months:
+                exp[(line, "план", m)] = rub(plan.get(m, zero)[line])
+            exp[(line, "план", ytd)] = rub(plan_totals[ytd][line])
+            for label in (month, ytd):
+                fact, planned = totals[label][line], plan_totals[label][line]
+                exp[(line, "отклонение от плана", label)] = rub(fact - planned)
+                if planned != 0:
+                    exp[(line, "отклонение от плана %", label)] = Decimal(fact - planned) / abs(Decimal(planned)) * 100
+
+    if volumes is None:
+        return exp
+    products, tonnes = volumes
+    month_sets = {month: [month], month_ly: [month_ly], ytd: ytd_months,
+                  ytd_ly: [f"{year - 1}-{m:02d}" for m in range(1, mm + 1)]}
+    fact_t = plan_t = None
+    for name, chosen in [(TONNES, products)] + [(f"{TONNES} · {p}", [p]) for p in products]:
+        def t(scenario: str, months: list[str]) -> Decimal:
+            return sum((tonnes.get((scenario, p, m), Decimal(0)) for p in chosen for m in months), Decimal(0))
+        for m in pl:
+            exp[(name, "значение", m)] = t("факт", [m])
+        sums = {label: t("факт", months) for label, months in month_sets.items()}
+        for label in (ytd, ytd_ly):
+            exp[(name, "значение", label)] = sums[label]
+        for cur, base in ((month, month_ly), (ytd, ytd_ly)):
+            period = f"{cur} к {base}"
+            exp[(name, "изменение", period)] = sums[cur] - sums[base]
+            if (value := pct_of(sums[cur], sums[base])) is not None:
+                exp[(name, "изменение %", period)] = value
+        has_plan = any(s == "план" and p in chosen for s, p, _ in tonnes)
+        plan_sums = {}
+        if has_plan:
+            for m in ytd_months:
+                exp[(name, "план", m)] = t("план", [m])
+            plan_sums = {month: t("план", [month]), ytd: t("план", ytd_months)}
+            exp[(name, "план", ytd)] = plan_sums[ytd]
+            for label in (month, ytd):
+                exp[(name, "отклонение от плана", label)] = sums[label] - plan_sums[label]
+                if (value := pct_of(sums[label], plan_sums[label])) is not None:
+                    exp[(name, "отклонение от плана %", label)] = value
+        if name == TONNES:
+            fact_t, plan_t = sums, plan_sums
+
+    for name, (sign, lines) in PER_TONNE.items():
+        fact = {label: rub(sign * sum(totals[label][a] for a in lines)) / fact_t[label]
+                for label in (month, month_ly, ytd, ytd_ly) if fact_t[label] != 0}
+        for label, value in fact.items():
+            exp[(name, "значение", label)] = value
+        for cur, base in ((month, month_ly), (ytd, ytd_ly)):
+            if cur in fact and base in fact:
+                period = f"{cur} к {base}"
+                exp[(name, "изменение", period)] = cents(fact[cur]) - cents(fact[base])
+                if (value := pct_of(cents(fact[cur]), cents(fact[base]))) is not None:
+                    exp[(name, "изменение %", period)] = value
+        if plan_totals is None or not plan_t:
+            continue
+        for label in (month, ytd):
+            if plan_t[label] == 0 or label not in fact:
+                continue
+            planned = rub(sign * sum(plan_totals[label][a] for a in lines)) / plan_t[label]
+            exp[(name, "план", label)] = planned
+            exp[(name, "отклонение от плана", label)] = cents(fact[label]) - cents(planned)
+            if (value := pct_of(cents(fact[label]), cents(planned))) is not None:
+                exp[(name, "отклонение от плана %", label)] = value
     return exp
 
 
@@ -180,6 +298,11 @@ def expected_values(pl: dict[str, dict[str, int]]) -> dict[Key, Decimal]:
 def format_allowed(key: Key, fmt: str) -> bool:
     """Какие форматы вправе иметь числа отчёта — по таблице «Форматы» в docs/methodology.md."""
     indicator, measure, _ = key
+    if indicator.startswith(TONNES) or indicator in PER_TONNE:
+        unit = "t" if indicator.startswith(TONNES) else "kpt"
+        allowed = {"значение": {unit}, "план": {unit}, "изменение": {f"{unit}|+"}, "изменение %": {"pct|+"},
+                   "отклонение от плана": {f"{unit}|+"}, "отклонение от плана %": {"pct|+"}}
+        return fmt in allowed.get(measure, set())
     cost = indicator in DEVIATION_ARTICLES
     allowed = {
         "значение": {"mln"} | ({"mln|abs"} if cost else set()),
@@ -187,6 +310,9 @@ def format_allowed(key: Key, fmt: str) -> bool:
         "изменение %": {"pct|+"} | ({"pct|neg|+"} if cost else set()) | ({"pct|abs"} if indicator == "Выручка" else set()),
         "рентабельность %": {"pct"},
         "отклонение сверх роста выручки": {"mln|abs"},
+        "план": {"mln"} | ({"mln|abs"} if cost else set()),
+        "отклонение от плана": {"mln|+", "mln|abs"} | ({"mln|neg|+"} if cost else set()),
+        "отклонение от плана %": {"pct|+"} | ({"pct|neg|+"} if cost else set()),
         WAS: {"mln"},
         DELTA: {"mln|+"},
     }
@@ -201,9 +327,12 @@ def show(value: Decimal, fmt: str) -> str:
         value = abs(value)
     if base == "mln":
         value = value / 1_000_000
-    q = value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-    whole, frac = f"{abs(q):.1f}".split(".")
-    text = f"{int(whole):,}".replace(",", " ") + "," + frac
+    elif base == "kpt":
+        value = value / 1_000
+    places = 0 if base == "t" else 1
+    q = value.quantize(Decimal(1) if places == 0 else Decimal("0.1"), rounding=ROUND_HALF_UP)
+    whole, _, frac = f"{abs(q):.{places}f}".partition(".")
+    text = f"{int(whole):,}".replace(",", " ") + ("," + frac if frac else "")
     if q < 0:
         text = "−" + text
     elif "+" in flags and q != 0:
@@ -227,7 +356,9 @@ def reissue_expected(exp: dict[Key, Decimal], sent: pd.DataFrame, reasons: pd.Da
         issues.append(f"перевыпуск: отчётный месяц {own_month}, а у отправленного выпуска {sent_month} — "
                       "сравнивать нечего")
         return {}, []
-    prev_exp = expected_values(monthly_pl(previous_data)[0]) if previous_data is not None else None
+    prev_exp = (expected_values(monthly_pl(previous_data)[0], monthly_plan(previous_data),
+                                monthly_tonnes(previous_data)) if previous_data is not None else None)
+    pl_lines = {line for line, _ in LINES}
     changes = []
     sent_keys = set()
     for ind, measure, period, value, unit in zip(sent["indicator"], sent["measure"], sent["period"],
@@ -241,7 +372,11 @@ def reissue_expected(exp: dict[Key, Decimal], sent: pd.DataFrame, reasons: pd.Da
             if key not in prev_exp or not matches(value, prev_exp[key], unit):
                 issues.append(f"перевыпуск: отправленный реестр, {describe(key)} = {value} — не сходится "
                               "с пересчётом из исходников отправленного выпуска")
-        if measure == "значение":
+        if measure == "план" or ind.startswith(TONNES):
+            if not matches(value, exp[key], unit):
+                issues.append(f"перевыпуск: {describe(key)} — при отправке {value}, сейчас {exp[key]} — {FROZEN}")
+            continue
+        if measure == "значение" and ind in pl_lines:
             was, now = Decimal(value), exp[key]
             if was.quantize(KOPECK) != now.quantize(KOPECK):
                 changes.append({"key": key, "was": was, "now": now})
@@ -278,7 +413,8 @@ def verify(data: Path, out: Path, previous: Path | None = None,
         return [], [f"в выпуске нет файла {name} — проверять нечего, выпуск не собран" for name in missing], stats
 
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    names = SOURCES + ([REASONS] if REASONS in manifest["sources"] or (data / REASONS).exists() else [])
+    optional = [n for n in PLAN_SOURCES + [REASONS] if n in manifest["sources"] or (data / n).exists()]
+    names = SOURCES + optional
     for name in names:
         stats["sources"] += 1
         if not (data / name).exists():
@@ -296,7 +432,7 @@ def verify(data: Path, out: Path, previous: Path | None = None,
             issues.append(f"{month}: чистая прибыль {row['Чистая прибыль'] / 100:,.2f} ≠ обороты 99 "
                           f"{acc99.get(month, 0) / 100:,.2f}")
 
-    exp = expected_values(pl)
+    exp = expected_values(pl, monthly_plan(data), monthly_tonnes(data))
     registry = read_csv(out / "registry.csv")
     reissue = previous is not None
     reasons = (read_csv(data / REASONS) if (data / REASONS).exists()

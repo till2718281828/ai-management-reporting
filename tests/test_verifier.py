@@ -123,3 +123,75 @@ def test_one_kopeck_in_registry_is_caught(data_copy, tmp_path, measure):
     _, issues, _ = verify(data_copy, out)
     rid = registry.loc[row, "id"]
     assert [i for i in issues if i.startswith(f"реестр {rid}:")], issues
+
+
+def test_show_tonnes_formats():
+    assert show(Decimal("21363.496"), "t") == "21 363"
+    assert show(Decimal("-326.035"), "t|+") == "−326"
+    assert show(Decimal("212872.35"), "kpt") == "212,9"
+    assert show(Decimal("1080.5"), "kpt|+") == "+1,1"
+
+
+@pytest.fixture(scope="module")
+def clean_release(tmp_path_factory):
+    out = tmp_path_factory.mktemp("out")
+    assert run(ROOT / "data", out) == 0
+    return out
+
+
+def tamper_copy(src: Path, dst: Path) -> Path:
+    shutil.copytree(src, dst)
+    return dst
+
+
+def test_budget_substitution_is_caught(clean_release, tmp_path):
+    """Бюджет подменили после выпуска: хэш budget.csv не сходится с манифестом, план — с реестром."""
+    data = Path(shutil.copytree(ROOT / "data", tmp_path / "data"))
+    b = pd.read_csv(data / "budget.csv", dtype=str, encoding="utf-8-sig")
+    b.loc[(b["month"] == "2026-03") & (b["article"] == "Выручка"), "amount"] = "1.00"
+    b.to_csv(data / "budget.csv", index=False, encoding="utf-8-sig", lineterminator="\n")
+    _, issues, _ = verify(data, clean_release)
+    assert any("budget.csv: SHA-256" in i for i in issues)
+    assert any("(план, 2026-03)" in i for i in issues)
+
+
+def test_volumes_substitution_is_caught(clean_release, tmp_path):
+    data = Path(shutil.copytree(ROOT / "data", tmp_path / "data"))
+    v = pd.read_csv(data / "volumes.csv", dtype=str, encoding="utf-8-sig")
+    v.loc[0, "tonnes"] = "1.000"
+    v.to_csv(data / "volumes.csv", index=False, encoding="utf-8-sig", lineterminator="\n")
+    _, issues, _ = verify(data, clean_release)
+    assert any("volumes.csv: SHA-256" in i for i in issues)
+    assert any("Отгрузка, т" in i for i in issues)
+
+
+@pytest.mark.parametrize("measure, indicator, fmt", [
+    ("отклонение от плана %", "Чистая прибыль", "pct|+"),      # плановая карточка
+    ("значение", "Выручка на тонну", "kpt"),                  # рубли на тонну
+    ("план", "Отгрузка, т", "t"),                             # план тонн
+])
+def test_hand_edit_of_plan_numbers_is_caught(clean_release, tmp_path, measure, indicator, fmt):
+    """Число плана, тонн или рублей на тонну поправили в готовом отчёте руками — проверка ловит."""
+    out = tamper_copy(clean_release, tmp_path / "out")
+    reg = pd.read_csv(out / "registry.csv", dtype=str, encoding="utf-8-sig")
+    rid = reg[(reg["indicator"] == indicator) & (reg["measure"] == measure) & (reg["period"] == "9М2026")]["id"].iloc[0]
+    page = (out / "index.html").read_text(encoding="utf-8")
+    start = page.index(f'data-r="{rid}" data-f="{fmt}">') + len(f'data-r="{rid}" data-f="{fmt}">')
+    end = page.index("<", start)
+    shown = page[start:end]
+    edited = shown[:-1] + ("1" if shown[-1] != "1" else "2")
+    (out / "index.html").write_text(page[:start] + edited + page[end:], encoding="utf-8")
+    _, issues, _ = verify(ROOT / "data", out)
+    assert any(f"{indicator} ({measure}, 9М2026)" in i and "в отчёте" in i for i in issues), issues[:5]
+
+
+def test_plan_change_in_reissue_is_caught(clean_release, tmp_path):
+    """Перевыпуск с другим бюджетом (конвейер обошли): проверка видит, что план изменился к отправке."""
+    data = Path(shutil.copytree(ROOT / "data" / "reissue", tmp_path / "data"))
+    out = tmp_path / "out2"
+    assert run(data, out, previous=clean_release) == 0
+    b = pd.read_csv(data / "budget.csv", dtype=str, encoding="utf-8-sig")
+    b.loc[(b["month"] == "2026-08") & (b["article"] == "Энергия"), "amount"] = "-1.00"
+    b.to_csv(data / "budget.csv", index=False, encoding="utf-8-sig", lineterminator="\n")
+    _, issues, _ = verify(data, out, previous=clean_release, previous_data=ROOT / "data")
+    assert any("план и тонны при перевыпуске не меняются" in i for i in issues)

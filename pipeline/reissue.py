@@ -12,10 +12,12 @@
 2. причина есть, а статья за этот месяц не изменилась — «причина без изменения»;
 3. производное число (итог, нарастающий итог, %, отклонение) изменилось, а ни одна статья за месяц,
    из которых оно складывается, не изменилась — тоже «без причины» (например, поменяли формулу);
-4. строка есть только в одном из выпусков или отчётный месяц другой — сверять нечего.
+4. строка есть только в одном из выпусков или отчётный месяц другой — сверять нечего;
+5. изменился бюджет или тонны (мера «план», строки «Отгрузка, т») — план и тонны при перевыпуске не меняются:
+   перевыпуск исправляет учёт, а не утверждённый бюджет и не данные отдела сбыта.
 
-Изменение — по точному сравнению: ₽ — в копейках, % — в единицах последнего знака реестра
-(одна десятая процента, как в отчёте). Меньшее, чем копейка или 0,1 п. п., изменением не считается.
+Изменение — по точному сравнению: ₽ и ₽/т — в копейках, т — в килограммах, % — в единицах последнего
+знака реестра (одна десятая процента, как в отчёте). Меньшее, чем копейка или 0,1 п. п., изменением не считается.
 
 Каждое изменившееся «значение» получает в реестре выпуска 2 две строки: «было при отправке»
 (из отправленного реестра) и «изменение к отправке» (стало − было); «стало» — сама строка «значение».
@@ -45,6 +47,13 @@ YTD = re.compile(r"(\d{1,2})М(\d{4})")
 ORDER = {name: i for i, (name, _) in enumerate(MANAGEMENT_LINES)}
 ARTICLES = [name for name, kind in MANAGEMENT_LINES if kind == "article"]
 WITH_REVENUE = ("рентабельность %", "отклонение сверх роста выручки")
+TONNES_PREFIX = "Отгрузка, т"
+PER_TONNE_LINES = {"Выручка на тонну": {"Выручка"},
+                   "Себестоимость на тонну": {"Материалы", "Персонал производства", "Энергия", "Ремонты",
+                                              "Прочие производственные"}}
+PLAN = "план"
+FROZEN = "план и тонны при перевыпуске не меняются"
+SCALE = {"₽": 100, "₽/т": 100, "т": 1000, "%": 10}
 
 Key = tuple[str, str, str]
 
@@ -90,7 +99,14 @@ def months_of(period: str) -> list[str]:
 
 
 def lines_of(indicator: str, measure: str) -> set[str]:
-    """Статьи P&L, из которых складывается число: статья — сама, итог — все статьи выше него."""
+    """Статьи P&L, из которых складывается число: статья — сама, итог — все статьи выше него.
+
+    План и тонны от статей факта не зависят: их изменение — отдельная ошибка (is_frozen).
+    """
+    if measure == PLAN or indicator.startswith(TONNES_PREFIX):
+        return set()
+    if indicator in PER_TONNE_LINES:
+        return set(PER_TONNE_LINES[indicator])
     if indicator in ARTICLES:
         lines = {indicator}
     else:
@@ -111,9 +127,19 @@ def is_primary(indicator: str, measure: str, period: str) -> bool:
     return indicator in ARTICLES and measure == VALUE and bool(MONTH.fullmatch(period))
 
 
+def is_frozen(indicator: str, measure: str) -> bool:
+    """Строка из бюджета или тонн: при перевыпуске меняться не должна."""
+    return measure == PLAN or indicator.startswith(TONNES_PREFIX)
+
+
+def uses_frozen(indicator: str, measure: str) -> bool:
+    """Производное число, которое меняется вместе с планом или тоннами."""
+    return is_frozen(indicator, measure) or "от плана" in measure or indicator in PER_TONNE_LINES
+
+
 def to_kopecks_or_tenths(value, unit: str) -> int:
-    """Значение в единицах сравнения: копейки для ₽, десятые доли для %."""
-    scale = 100 if unit == "₽" else 10
+    """Значение в единицах сравнения: копейки для ₽ и ₽/т, килограммы для т, десятые доли для %."""
+    scale = SCALE[unit]
     return int((Decimal(str(value)) * scale).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
@@ -187,6 +213,11 @@ def reconcile(previous: pd.DataFrame | None, current: pd.DataFrame,
                           zip(changes["indicator"], changes["measure"], changes["period"])]
     primary_keys = {(i, p) for i, p, prim in zip(changes["indicator"], changes["period"], changes["primary"])
                     if prim}
+    frozen = changes[[is_frozen(i, m) and MONTH.fullmatch(p) is not None for i, m, p in
+                      zip(changes["indicator"], changes["measure"], changes["period"])]]
+    for row in frozen.itertuples(index=False):
+        if not (pd.isna(row.was) or pd.isna(row.now)):
+            problems.append(f"{row.indicator} ({row.measure}, {row.period}): было {row.was}, стало {row.now} — {FROZEN}")
     owners, causes, bases = [], [], []
     for row in changes.itertuples(index=False):
         owner = cause = basis = ""
@@ -204,6 +235,8 @@ def reconcile(previous: pd.DataFrame | None, current: pd.DataFrame,
             deps = depends_on((row.indicator, row.measure, row.period)) & primary_keys
             if deps:
                 basis = ", ".join(f"{a} ({m})" for a, m in sorted(deps, key=lambda d: (d[1], ORDER[d[0]])))
+            elif len(frozen) and uses_frozen(row.indicator, row.measure):
+                pass  # следствие изменения плана или тонн — ошибка о нём уже есть
             else:
                 problems.append(f"{what}: было {_money(row.was)}, стало {_money(row.now)} — изменилось, "
                                 "хотя ни одна статья за месяц, из которых оно складывается, не изменилась")
@@ -220,11 +253,14 @@ def reconcile(previous: pd.DataFrame | None, current: pd.DataFrame,
 
 
 def shown_changes(changes: pd.DataFrame) -> pd.DataFrame:
-    """Изменения, которые показываются руководителю: все изменившиеся «значения».
+    """Изменения, которые показываются руководителю: все изменившиеся «значения» строк P&L.
+
+    Рубли на тонну меняются вместе со статьями и в блок «было/стало» не идут: блок показывает P&L.
 
     Сначала статьи за месяц (у них причина), затем итоги и нарастающие итоги (у них — из-за каких статей).
     """
-    shown = changes[(changes["measure"] == VALUE) & changes["was"].notna() & changes["now"].notna()].copy()
+    shown = changes[(changes["measure"] == VALUE) & changes["was"].notna() & changes["now"].notna()
+                    & changes["indicator"].isin(ORDER)].copy()
     shown["_month"] = shown["period"].map(lambda p: 0 if MONTH.fullmatch(p) else 1)
     shown["_order"] = shown["indicator"].map(ORDER)
     shown = shown.sort_values(["primary", "_month", "period", "_order"], ascending=[False, True, True, True])

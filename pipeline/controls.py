@@ -5,6 +5,9 @@
 3. Сверка с главной книгой: выручка = Кт 90.01 − Дт 90.03; прибыль от продаж = закрытие 90.09 на 99;
    чистая прибыль = обороты 99.
 4. УУ = БУ: итоговые строки управленческого и бухгалтерского P&L равны по каждому месяцу.
+5. Бюджет (если есть budget.csv): только статьи формы P&L, без повторов, есть каждый месяц года до отчётного.
+6. Тонны (если есть volumes.csv): не отрицательные, без повторов, факт за каждый месяц P&L, план за месяцы
+   года до отчётного, одни и те же виды продукции в факте и плане.
 
 controls.md пишется всегда — и при успехе, и при ошибках.
 """
@@ -86,6 +89,49 @@ def run_controls(con: duckdb.DuckDBPyConnection, mgmt: pd.DataFrame,
                                     f"БУ {acct.at[line, month]:,.2f}")
     check("УУ = БУ по выручке, прибыли от продаж, прибыли до налога и чистой прибыли", inv_problems)
 
+    return errors, report
+
+
+def run_plan_controls(mgmt: pd.DataFrame, budget: pd.DataFrame | None,
+                      volumes: pd.DataFrame | None) -> tuple[list[str], list[str]]:
+    """Контроли бюджета и тонн. Вернуть (ошибки, строки отчёта)."""
+    from pipeline.build_pl import MANAGEMENT_LINES
+
+    errors: list[str] = []
+    report: list[str] = []
+
+    def check(title: str, problems: list[str]) -> None:
+        report.append(f"- {'✔' if not problems else '✘'} {title}")
+        report.extend(f"  - {p}" for p in problems)
+        errors.extend(f"{title}: {p}" for p in problems)
+
+    month = max(mgmt.columns)
+    year_months = [f"{month[:4]}-{m:02d}" for m in range(1, int(month[5:]) + 1)]
+    if budget is not None:
+        articles = {name for name, kind in MANAGEMENT_LINES if kind == "article"}
+        problems = [f"«{a}» не статья формы P&L — итоги считаются из статей"
+                    for a in sorted(set(budget["article"]) - articles)]
+        dup = budget[budget.duplicated(["month", "article"], keep=False)]
+        problems += [f"{m}: «{a}» указана дважды" for m, a in sorted(set(zip(dup["month"], dup["article"])))]
+        problems += [f"{m}: нет бюджета за месяц" for m in year_months if m not in set(budget["month"])]
+        check("Бюджет: статьи формы P&L, без повторов, все месяцы года до отчётного", problems)
+    if volumes is not None:
+        problems = [f"{m}, {p}, {s}: отрицательные тонны {t}"
+                    for m, p, s, t in zip(volumes["month"], volumes["product"], volumes["scenario"], volumes["tonnes"])
+                    if t < 0]
+        dup = volumes[volumes.duplicated(["month", "product", "scenario"], keep=False)]
+        problems += [f"{m}, {p}, {s}: строка дважды"
+                     for m, p, s in sorted(set(zip(dup["month"], dup["product"], dup["scenario"])))]
+        fact = volumes[volumes["scenario"] == "факт"]
+        plan = volumes[volumes["scenario"] == "план"]
+        problems += [f"{m}: нет тонн факта" for m in mgmt.columns if m not in set(fact["month"])]
+        problems += [f"{m}: нет тонн плана" for m in year_months if m not in set(plan["month"])]
+        other = sorted(set(volumes["scenario"]) - {"факт", "план"})
+        problems += [f"сценарий «{s}» — допустимы только факт и план" for s in other]
+        if set(fact["product"]) != set(plan["product"]):
+            problems.append(f"виды продукции в факте ({', '.join(sorted(set(fact['product'])))}) и плане "
+                            f"({', '.join(sorted(set(plan['product'])))}) разные")
+        check("Тонны: не отрицательные, без повторов, факт за каждый месяц, план за месяцы года", problems)
     return errors, report
 
 

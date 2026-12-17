@@ -7,6 +7,9 @@
 
 Тексты из данных, начинающиеся с «=», пишутся строкой, а не формулой (защита от формул-инъекций).
 
+С бюджетом и тоннами — листы «План» (SUMIFS по листу «Бюджет», копии budget.csv) и «Тонны»
+(SUMIFS по листу «Отгрузка», копии volumes.csv), устроенные так же, как «P&L».
+
 При перевыпуске второй лист — «Изменения»: было, стало, изменение (рубли с копейками, из реестра)
 и причина; в последней колонке — id строк реестра, из которых взяты числа.
 """
@@ -26,6 +29,9 @@ from pipeline.reissue import DELTA, WAS, shown_changes
 BOLD = Font(bold=True)
 SUBTOTAL_FILL = PatternFill("solid", fgColor="EEF1F6")
 MONEY = '#,##0.00;[Red]-#,##0.00'
+TONNES_FORMAT = '#,##0.000'
+TONNES_LINE = "Отгрузка, т"
+PER_TONNE = ("Выручка на тонну", "Себестоимость на тонну")
 
 HOW_TO_READ = [
     "Как читать книгу",
@@ -38,6 +44,10 @@ HOW_TO_READ = [
     "Маппинг — правила разноски (mapping.csv); «тех» — закрытие счетов, в P&L не попадает.",
     "",
     "Данные вымышлены: демо-пример на синтетической главной книге.",
+]
+HOW_TO_READ_PLAN = [
+    "План — бюджет года в форме P&L по месяцам, рубли: SUMIFS по листу «Бюджет» (budget.csv), итоги — суммы статей.",
+    "Тонны — отгрузка по видам продукции по месяцам, факт и план: SUMIFS по листу «Отгрузка» (volumes.csv).",
 ]
 HOW_TO_READ_REISSUE = [
     "Изменения — отчёт перевыпущен: какие числа изменились относительно отправленного выпуска,",
@@ -82,7 +92,10 @@ def changes_table(registry: pd.DataFrame, changes: pd.DataFrame) -> list[dict]:
 
 def book_registry_ids(registry: pd.DataFrame, changes: pd.DataFrame | None) -> set[str]:
     """id строк реестра, числа которых есть в книге: помесячный P&L и лист «Изменения»."""
-    monthly = registry[(registry["measure"] == "значение") & registry["period"].str.fullmatch(r"\d{4}-\d{2}")]
+    # Рубли на тонну за отчётный месяц имеют метку месяца, но в книге их нет: книга — помесячные суммы.
+    monthly = registry[registry["measure"].isin(["значение", "план"])
+                       & registry["period"].str.fullmatch(r"\d{4}-\d{2}")
+                       & ~registry["indicator"].isin(PER_TONNE)]
     ids = set(monthly["id"])
     if changes is not None:
         for row in changes_table(registry, changes):
@@ -107,6 +120,107 @@ def _changes_sheet(ws, registry: pd.DataFrame, changes: pd.DataFrame) -> None:
     ws.freeze_panes = "A2"
 
 
+def _header_months(ws, row: int, months: list[str]) -> None:
+    for j, month in enumerate(months, 2):
+        cell = ws.cell(row, j, _month_date(month))
+        cell.number_format = "yyyy-mm"
+        cell.font = BOLD
+
+
+def _budget_sheets(wb, budget: pd.DataFrame) -> None:
+    """Лист «Бюджет» — budget.csv как есть; лист «План» — P&L бюджета на формулах SUMIFS."""
+    plan = wb.create_sheet("План")
+    src = wb.create_sheet("Бюджет")
+    src.append(["Месяц", "Статья P&L", "Сумма"])
+    for r, row in enumerate(budget.itertuples(index=False), 2):
+        src.cell(r, 1, _month_date(row.month)).number_format = "yyyy-mm"
+        _text(src.cell(r, 2), row.article)
+        src.cell(r, 3, float(row.amount)).number_format = MONEY
+    last = len(budget) + 1
+    months = sorted(budget["month"].unique())
+    plan["A1"] = "План: бюджет года в форме управленческого P&L, руб."
+    plan["A1"].font = Font(bold=True, size=13)
+    plan.cell(3, 1, "Статья").font = BOLD
+    _header_months(plan, 3, months)
+    article_rows: list[int] = []
+    for i, (line, kind) in enumerate(MANAGEMENT_LINES, 4):
+        _text(plan.cell(i, 1), line)
+        for j in range(2, len(months) + 2):
+            col = get_column_letter(j)
+            if kind == "article":
+                formula = f"=SUMIFS(Бюджет!$C$2:$C${last},Бюджет!$B$2:$B${last},$A{i},Бюджет!$A$2:$A${last},{col}$3)"
+            else:
+                formula = "=" + "+".join(f"{col}{a}" for a in article_rows)
+            plan.cell(i, j, formula).number_format = MONEY
+        if kind == "article":
+            article_rows.append(i)
+        else:
+            for j in range(1, len(months) + 2):
+                plan.cell(i, j).font = BOLD
+                plan.cell(i, j).fill = SUBTOTAL_FILL
+    plan.column_dimensions["A"].width = 28
+    for j in range(2, len(months) + 2):
+        plan.column_dimensions[get_column_letter(j)].width = 17
+    plan.freeze_panes = "B4"
+    for k, wdt in enumerate([10, 26, 18], 1):
+        src.column_dimensions[get_column_letter(k)].width = wdt
+    for cell in src[1]:
+        cell.font = BOLD
+    src.freeze_panes = "A2"
+
+
+def _tonnes_sheets(wb, volumes: pd.DataFrame) -> None:
+    """Лист «Отгрузка» — volumes.csv как есть; лист «Тонны» — факт и план по видам на формулах SUMIFS.
+
+    В колонке A — имя строки реестра: «Отгрузка, т» (завод) и «Отгрузка, т · <вид>».
+    """
+    ws = wb.create_sheet("Тонны")
+    src = wb.create_sheet("Отгрузка")
+    src.append(["Месяц", "Вид продукции", "Сценарий", "Тонны"])
+    for r, row in enumerate(volumes.itertuples(index=False), 2):
+        src.cell(r, 1, _month_date(row.month)).number_format = "yyyy-mm"
+        _text(src.cell(r, 2), row.product)
+        _text(src.cell(r, 3), row.scenario)
+        src.cell(r, 4, float(row.tonnes)).number_format = TONNES_FORMAT
+    last = len(volumes) + 1
+    products = list(dict.fromkeys(volumes["product"]))
+    ws["A1"] = "Отгрузка, тонны: факт и план по видам продукции"
+    ws["A1"].font = Font(bold=True, size=13)
+    row = 3
+    width = 0
+    for scenario, title in (("факт", "Факт"), ("план", "План")):
+        months = sorted(volumes.loc[volumes["scenario"] == scenario, "month"].unique())
+        width = max(width, len(months))
+        ws.cell(row, 1, title).font = BOLD
+        _header_months(ws, row, months)
+        total_row = row + 1
+        _text(ws.cell(total_row, 1), TONNES_LINE)
+        for k, product in enumerate(products, 1):
+            _text(ws.cell(total_row + k, 1), f"{TONNES_LINE} · {product}")
+        for j in range(2, len(months) + 2):
+            col = get_column_letter(j)
+            for k in range(1, len(products) + 1):
+                r = total_row + k
+                ws.cell(r, j, f'=SUMIFS(Отгрузка!$D$2:$D${last},Отгрузка!$B$2:$B${last},"{products[k - 1]}",'
+                              f'Отгрузка!$C$2:$C${last},"{scenario}",Отгрузка!$A$2:$A${last},{col}${row})'
+                        ).number_format = TONNES_FORMAT
+            cell = ws.cell(total_row, j, f"=SUM({col}{total_row + 1}:{col}{total_row + len(products)})")
+            cell.number_format = TONNES_FORMAT
+            cell.font = BOLD
+            cell.fill = SUBTOTAL_FILL
+        ws.cell(total_row, 1).font = BOLD
+        ws.cell(total_row, 1).fill = SUBTOTAL_FILL
+        row = total_row + len(products) + 2
+    ws.column_dimensions["A"].width = 32
+    for j in range(2, width + 2):
+        ws.column_dimensions[get_column_letter(j)].width = 12
+    for k, wdt in enumerate([10, 20, 10, 12], 1):
+        src.column_dimensions[get_column_letter(k)].width = wdt
+    for cell in src[1]:
+        cell.font = BOLD
+    src.freeze_panes = "A2"
+
+
 def render_xlsx(out_dir: Path, data_dir: Path, months: list[str], registry: pd.DataFrame | None = None,
                 changes: pd.DataFrame | None = None) -> Path:
     """registry и changes — только при перевыпуске: для листа «Изменения»."""
@@ -117,7 +231,12 @@ def render_xlsx(out_dir: Path, data_dir: Path, months: list[str], registry: pd.D
     how = wb.active
     how.title = "Как читать"
     reissue = changes is not None and registry is not None
-    for i, line in enumerate(HOW_TO_READ[:2] + (HOW_TO_READ_REISSUE if reissue else []) + HOW_TO_READ[2:], 1):
+    budget_path, volumes_path = Path(data_dir) / "budget.csv", Path(data_dir) / "volumes.csv"
+    budget = pd.read_csv(budget_path, dtype=str, encoding="utf-8-sig") if budget_path.exists() else None
+    volumes = pd.read_csv(volumes_path, dtype=str, encoding="utf-8-sig") if volumes_path.exists() else None
+    extra = HOW_TO_READ_PLAN if budget is not None or volumes is not None else []
+    lines = HOW_TO_READ[:2] + (HOW_TO_READ_REISSUE if reissue else []) + HOW_TO_READ[2:8] + extra + HOW_TO_READ[8:]
+    for i, line in enumerate(lines, 1):
         _text(how.cell(i, 1), line)
     how["A1"].font = Font(bold=True, size=14)
     how.column_dimensions["A"].width = 110
@@ -201,6 +320,14 @@ def render_xlsx(out_dir: Path, data_dir: Path, months: list[str], registry: pd.D
         for cell in ws[1]:
             cell.font = BOLD
         ws.freeze_panes = "A2"
+
+    if budget is not None:
+        _budget_sheets(wb, budget)
+    if volumes is not None:
+        _tonnes_sheets(wb, volumes)
+    # Листы с числами — сразу за «P&L», исходные данные — в конце.
+    order = ["Как читать", "Изменения", "P&L", "План", "Тонны", "Ноги", "Проводки", "Маппинг", "Бюджет", "Отгрузка"]
+    wb._sheets.sort(key=lambda ws: order.index(ws.title))
 
     path = Path(out_dir) / "report.xlsx"
     wb.save(path)

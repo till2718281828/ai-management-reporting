@@ -16,7 +16,7 @@ from pathlib import Path
 import pandas as pd
 
 SOURCES = ["journal.csv", "accounts.csv", "mapping.csv", "commentary.csv"]
-OPTIONAL_SOURCES = ["reissue_reasons.csv"]  # входит в манифест, если есть в папке данных
+OPTIONAL_SOURCES = ["budget.csv", "volumes.csv", "reissue_reasons.csv"]  # входят в манифест, если есть в папке данных
 
 
 def canonical_hash(path: Path) -> tuple[str, int]:
