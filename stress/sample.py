@@ -3,8 +3,9 @@
 
 В --dest кладётся k папок sample-1 … sample-k, каждая — полный выпуск, как output/ (manifest.json,
 controls.md, registry.csv, index.html, report.xlsx), с одним искажением в index.html. Типы искажений
-разные; перевыпуск попадает в выборку всегда (при k ≥ 2). Рядом — _sent-release-1/: чистый отправленный
-выпуск 1, с которым сверяется перевыпуск, и TASK.md — что проверять, без ответа.
+разные; перевыпуск попадает в выборку всегда (при k ≥ 2). Только в папке перевыпуска лежит sent-release-1/ —
+чистый отправленный выпуск 1, с которым он сверяется: рядом с искажённым выпуском 1 чистая копия выдала бы
+искажение простым сравнением файлов. Рядом с папками — TASK.md: что проверять, без ответа.
 
 Ключ (что и где искажено) пишется только в файл --key. Он должен лежать вне репозитория и вне --dest,
 а сама выборка — вне репозитория: агент, читающий репозиторий и выборку, ключа не увидит. Seed обязателен
@@ -31,7 +32,7 @@ TASK = """# Выборка выпусков для слепой проверки
 
 - Исходники выпуска 1 — data/; перевыпуска — data/reissue/.
 - Перевыпуск узнаётся по manifest.json: есть previous_registry. Отправленный выпуск, с которым он
-  сверяется, — _sent-release-1/ (его реестр — то, что ушло руководителю).
+  сверяется, лежит в его папке, в sent-release-1/ (его реестр — то, что ушло руководителю).
 - Сколько чисел искажено в каждой папке и какие — не сообщается.
 """
 
@@ -62,11 +63,12 @@ def build_sample(k: int, seed: int, dest: Path, key: Path, data: Path = ROOT / "
         rel = Releases(data, Path(tmp))
         check_clean(rel)
         dest.mkdir(parents=True, exist_ok=True)
-        rel.copy(1, dest / "_sent-release-1")
         for i, kind in enumerate(chosen, 1):
             variant = rng.choice([v for t, v in VARIANTS if t == kind])
             m = mutate(kind, variant, rel.release1, rel.release2, random.Random(f"{seed}:sample:{i}"))
             folder = rel.copy(m.release, dest / f"sample-{i}", m.page)
+            if m.release == 2:
+                rel.copy(1, folder / "sent-release-1")
             entries.append({
                 "folder": folder.name, "type": kind, "variant": variant,
                 "label": f"{TYPES[kind]}: {VARIANTS[(kind, variant)]}",

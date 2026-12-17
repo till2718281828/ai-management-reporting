@@ -59,10 +59,16 @@ def test_sample_writes_releases_and_key_outside(tmp_path):
     entries = build_sample(3, 1, dest, key)
     assert [e["folder"] for e in entries] == ["sample-1", "sample-2", "sample-3"]
     assert len({e["type"] for e in entries}) == 3 and "reissue" in {e["type"] for e in entries}
+    files = {"manifest.json", "controls.md", "registry.csv", "index.html", "report.xlsx"}
     for e in entries:
         folder = dest / e["folder"]
-        assert {p.name for p in folder.iterdir()} == {"manifest.json", "controls.md", "registry.csv",
-                                                      "index.html", "report.xlsx"}
+        # чистый отправленный выпуск — только у перевыпуска: рядом с искажённым выпуском 1 он выдал бы
+        # искажение сравнением файлов
+        sent = {"sent-release-1"} if e["release"] == "перевыпуск" else set()
+        assert {p.name for p in folder.iterdir()} == files | sent
+        if sent:
+            assert {p.name for p in (folder / "sent-release-1").iterdir()} == files
+    assert {p.name for p in dest.iterdir()} == {e["folder"] for e in entries} | {"TASK.md"}
     assert json.loads(key.read_text(encoding="utf-8"))["samples"] == entries
     names = " ".join(p.read_text(encoding="utf-8", errors="ignore") for p in dest.rglob("*.md"))
     assert "key.json" not in names and not list(dest.rglob("*key*"))
