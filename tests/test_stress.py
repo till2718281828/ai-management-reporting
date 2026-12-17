@@ -85,3 +85,24 @@ def test_sample_cli_requires_seed_and_refuses_dest_in_repo(tmp_path, capsys):
     code = sample_main(["--seed", "1", "--dest", str(ROOT / "sample-in-repo"), "--key", str(tmp_path / "k.json")])
     assert code == 2 and "репозитори" in capsys.readouterr().err
     assert not (ROOT / "sample-in-repo").exists()
+
+
+def test_measure_swap_is_plan_for_fact(releases):
+    """Подмена меры: на месте факта — план той же строки и периода (или наоборот); с link — и ссылка на него."""
+    for seed in range(8):
+        m = mutate("measure", "link", releases.release1, releases.release2, random.Random(seed))
+        (i1, m1, p1), (i2, m2, p2) = m.key, m.new_key
+        assert (i1, p1) == (i2, p2) and {m1, m2} == {"значение", "план"}
+        assert f'data-r="{m.new_rid}"' in m.page
+
+
+def test_tonnes_mutations_look_like_pipeline_output(releases):
+    """Тонны выводятся целыми: искажённое число тонн тоже без десятичной части — иначе его выдаёт вид, а не проверка."""
+    rel = releases.release1
+    tonnes = [s for s in rel.spans if s.fmt.startswith("t")]
+    assert tonnes
+    for kind in ("sign", "digit", "rounding"):
+        for seed in range(40):
+            m = mutate(kind, "text", rel, releases.release2, random.Random(seed))
+            if rel.rows[m.rid]["unit"] == "т":
+                assert "," not in m.after, (kind, m.before, m.after)

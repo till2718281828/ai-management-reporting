@@ -21,7 +21,7 @@ import pandas as pd
 from pipeline.numbers import BOUND, NOT_NUMBERS, SPACES, format_number
 
 SECTION = re.compile(r'<section data-block="([^"]+)">')
-WAS, VALUE = "было при отправке", "значение"
+WAS, VALUE, PLAN = "было при отправке", "значение", "план"
 REISSUE_BLOCK = "reissue_changes"
 
 # (тип, вид): подписи для таблицы. Порядок — порядок строк таблицы.
@@ -30,6 +30,7 @@ TYPES = {
     "digit": "Разряд ×10",
     "period": "Число соседнего периода",
     "row": "Подмена строки",
+    "measure": "Подмена меры: план ↔ факт",
     "rounding": "Округление сверх допуска",
     "unbound": "Число без привязки к реестру",
     "reissue": "Перевыпуск: правка без причины",
@@ -41,6 +42,8 @@ VARIANTS = {
     ("period", "link"): "подменены число и ссылка на строку реестра",
     ("row", "text"): "подменено число, ссылка прежняя",
     ("row", "link"): "подменены число и ссылка на строку реестра",
+    ("measure", "text"): "подменено число, ссылка прежняя",
+    ("measure", "link"): "подменены число и ссылка на строку реестра",
     ("rounding", "text"): "±0,1 в последнем знаке",
     ("unbound", "removed"): "снята привязка data-r",
     ("unbound", "added"): "дописано новое число",
@@ -133,10 +136,11 @@ def parse(text: str) -> Decimal:
 def render(value: Decimal, fmt: str) -> str:
     """Текст числа уровня отчёта (уже в млн или %) форматом конвейера: «1 234,5», «−», «+».
 
-    Значение уже в единицах отчёта, поэтому масштаб «mln» и флаги abs/neg не применяются — только «+».
-    Формат «pct» у format_number как раз не масштабирует.
+    Значение уже в единицах отчёта, поэтому масштаб «mln» и «kpt» и флаги abs/neg не применяются — только «+».
+    Формат «pct» у format_number как раз не масштабирует; тонны («t») — целыми, как их выводит конвейер.
     """
-    return format_number(value, "pct|+" if "+" in fmt.split("|")[1:] else "pct")
+    base, *flags = fmt.split("|")
+    return format_number(value, ("t" if base == "t" else "pct") + ("|+" if "+" in flags else ""))
 
 
 def _replace(page: str, span: Span, html: str) -> str:
@@ -176,16 +180,18 @@ def mutate_text(rel: Release, kind: str, rng: random.Random, release: int = 1) -
     elif kind == "digit":
         new = value * 10
     else:
-        step = Decimal("0.1") if rng.random() < 0.5 else Decimal("-0.1")
+        unit = Decimal(1) if span.fmt.split("|")[0] == "t" else Decimal("0.1")   # единица последнего знака
+        step = unit if rng.random() < 0.5 else -unit
         if value + step < 0 <= value and "abs" in span.fmt:   # модуль не бывает отрицательным
-            step = Decimal("0.1")
+            step = unit
         new = value + step
     after = render(new, span.fmt)
     return _mutation(rel, kind, "text", span, _span_html(span.rid, span.fmt, after), after, release)
 
 
 def mutate_neighbour(rel: Release, kind: str, variant: str, rng: random.Random) -> Mutation:
-    """Число другого периода той же строки (kind=period) или другой строки того же периода (kind=row).
+    """Число другого периода той же строки (kind=period), другой строки того же периода (kind=row)
+    или другой меры той же строки и периода — план вместо факта и наоборот (kind=measure).
 
     variant=text — подменён только текст, ссылка data-r прежняя; variant=link — ссылка ведёт на ту строку
     реестра, чьё число теперь показано (так ошибается агент, взявший не ту строку реестра).
@@ -195,8 +201,12 @@ def mutate_neighbour(rel: Release, kind: str, variant: str, rng: random.Random) 
         for span in _report_spans(rel):
             ind, measure, period = rel.key(span.rid)
             for (i2, m2, p2), rid2 in sorted(rel.by_key.items()):
-                same = (i2 == ind and m2 == measure and p2 != period) if kind == "period" else \
-                       (i2 != ind and m2 == measure and p2 == period)
+                if kind == "period":
+                    same = i2 == ind and m2 == measure and p2 != period
+                elif kind == "row":
+                    same = i2 != ind and m2 == measure and p2 == period
+                else:
+                    same = i2 == ind and p2 == period and {measure, m2} == {VALUE, PLAN}
                 if same and rel.shown(rid2, span.fmt) != span.text:
                     options.append((span, rid2))
         rel.cache[kind] = options
@@ -253,7 +263,7 @@ def mutate_reissue(rel: Release, variant: str, rng: random.Random) -> Mutation:
 def mutate(kind: str, variant: str, release1: Release, release2: Release, rng: random.Random) -> Mutation:
     if kind in ("sign", "digit", "rounding"):
         return mutate_text(release1, kind, rng)
-    if kind in ("period", "row"):
+    if kind in ("period", "row", "measure"):
         return mutate_neighbour(release1, kind, variant, rng)
     if kind == "unbound":
         return mutate_unbound(release1, variant, rng)
