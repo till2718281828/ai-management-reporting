@@ -21,7 +21,8 @@ model: opus
 ## Что нельзя читать
 - `pipeline/` и `verifier/` — код конвейера и автоматической проверки. Нельзя и запускать их.
   Если хочется посмотреть, «как считает код», — это уже не проверка.
-- `tests/`, `stress/`, `docs/stress-test.md`, `docs/agent-stress-run.md`, папки `output-stress*/` и любые
+- `tests/`, `stress/`, `docs/stress-test.md`, протоколы прогонов (`docs/agent-run*.md`,
+  `docs/agent-stress-run*.md`, `docs/second-opinion-run.md`), папки `output-stress*/` и любые
   файлы ключа искажений — там сказано, что и где искажено.
 - `verification.md` проверяемого выпуска, если он есть, — это протокол автоматики, не твой.
 - `README.md` и `CHANGELOG.md` — там итоги прошлых прогонов проверки, в том числе сколько искажений нашёл агент.

@@ -1,4 +1,5 @@
 """Сайт выпуска: подсказки у чисел отчёта, экскурсия по пути одного числа, протоколы в HTML."""
+import html
 import json
 import re
 import shutil
@@ -85,6 +86,20 @@ def test_tour_steps_have_executor(releases):
     for step in steps:
         assert re.search(r'class="who"[^>]*>(Человек|Программа|ИИ-агент|Программа и ИИ-агент|'
                          r'Программа и владелец статьи)<', step), step[:200]
+
+
+
+def test_tour_quotes_real_verifier_message(releases, tmp_path):
+    """Фраза экскурсии о ручной правке карточки совпадает с тем, что пишет слепая проверка на такой правке."""
+    _, out, out2 = releases
+    page = render_tour(out, ROOT / "data", out2)
+    quoted = re.search(r"протокол напишет: «(.*?)»", page)
+    assert quoted, "в экскурсии нет цитаты протокола"
+    broken = tmp_path / "broken"
+    assert run(ROOT / "data", broken, inject_error=True) == 0
+    assert recompute(["--data", str(ROOT / "data"), "--out", str(broken)]) == 1
+    protocol = (broken / "verification.md").read_text(encoding="utf-8")
+    assert html.unescape(quoted.group(1)) in protocol
 
 
 def test_site_links_resolve(releases):

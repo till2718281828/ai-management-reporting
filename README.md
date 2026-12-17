@@ -13,8 +13,8 @@
 Механика взята из работы финансовой службы группы компаний (см. [«Из практики»](#из-практики)).
 
 **Для руководителя.** Каждое число отчёта можно проследить до проводок, а план — до утверждённого
-бюджета. Статья, ушедшая от плана больше чем на 5 млн ₽, показана с причиной от владельца статьи или
-с пометкой «причина не установлена». Перед отправкой выпуск независимо пересчитывают скрипт и AI-агент.
+бюджета. Статья, ушедшая от плана на 5 млн ₽ и больше (до пяти крупнейших; налог на прибыль — только в таблице P&L),
+показана с причиной от владельца статьи или с пометкой «причина не установлена». Перед отправкой выпуск независимо пересчитывают скрипт и AI-агент.
 При перевыпуске отчёт сам показывает, какие числа изменились с прошлой отправки и почему; число,
 изменившееся без причины, останавливает перевыпуск.
 
@@ -212,7 +212,7 @@ python -m stress.run --n 200 --seed 42   # → таблица «внесено /
 **Тесты.**
 
 ```bash
-python -m pytest -q             # → «141 passed», около двух минут
+python -m pytest -q             # → «142 passed», около двух минут
 ```
 
 Тест пересчёта Excel-книги выполняется, если установлен LibreOffice, иначе пропускается. Все сценарии
@@ -277,8 +277,8 @@ the acceptance checklist and the decision to send.
 A reissue shows "what changed since the last submission" (was / now / cause from the line owner); a change
 without a cause stops the release.
 
-**Version 3.** Actuals against the approved annual budget and the prior year, with plan variances over
-RUB 5 m explained by the line owner; shipments in tonnes by product and revenue and cost per tonne.
+**Version 3.** Actuals against the approved annual budget and the prior year, with plan variances of
+RUB 5 m or more explained by the line owner; shipments in tonnes by product and revenue and cost per tonne.
 A stress test plants 200 single errors of eight types, including plan shown in place of actual: the script
 verifier catches 157. All 43 misses are one kind, where the number and its registry link are swapped
 together. On six releases (five with a planted error, one clean) the Claude agent found 5 of 5 with no
