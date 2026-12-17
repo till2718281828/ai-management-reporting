@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/till2718281828/ai-management-reporting/actions/workflows/ci.yml/badge.svg)](https://github.com/till2718281828/ai-management-reporting/actions/workflows/ci.yml)
 
-**[Открыть отчёт →](https://till2718281828.github.io/ai-management-reporting/)** · [Как проверить самому](#как-проверить-самому) · [Протокол проверки агентом](docs/agent-run-v3.md) · [Второе мнение](docs/second-opinion-run.md) · [Методика](docs/methodology.md) · [English](#english)
+**[Открыть отчёт →](https://till2718281828.github.io/ai-management-reporting/)** · [Для экономистов](docs/for-finance-team.md) · [Как проверить самому](#как-проверить-самому) · [Протокол проверки агентом](docs/agent-run-v3.md) · [Второе мнение](docs/second-opinion-run.md) · [Методика](docs/methodology.md) · [English](#english)
 
 Демо на синтетических, то есть вымышленных, данных. Из главной книги вымышленного завода собирается
 управленческий P&L для руководителя: факт против утверждённого бюджета и прошлого года, отгрузка в тоннах
@@ -133,7 +133,7 @@ Excel — есть паспорт: назначение, источник, фо�
   P&L до чистой прибыли с колонками плана.
 - **[Excel-книга](https://till2718281828.github.io/ai-management-reporting/report.xlsx)** — после скачивания
   нажмите «Разрешить редактирование», иначе Excel не посчитает формулы. На листе «P&L» в ячейках формулы
-  SUMIFS по листу «Ноги», а не вписанные числа. Попробуйте на листе «Маппинг» заменить статью у строки
+  SUMIFS (в русском Excel — СУММЕСЛИМН) по листу «Ноги», а не вписанные числа. Попробуйте на листе «Маппинг» заменить статью у строки
   `20 · D · Ремонты` на «Прочие производственные»: ремонты обнулятся, прочие вырастут, а итоги не изменятся.
   Поэтому ошибку в правилах разноски ловит владелец статьи, а не сверка итогов (см. «Ограничения»).
 - **Остальные файлы выпуска** — [реестр чисел](https://till2718281828.github.io/ai-management-reporting/registry.csv),
@@ -151,7 +151,7 @@ Excel — есть паспорт: назначение, источник, фо�
 его не нужно. Его собирает CI на каждом коммите и публикует на сайте — ссылки выше; у себя он
 появляется после `python -m pipeline.run`.
 
-### 2. У себя — 10 минут
+### 2. У себя — 10 минут (для ИТ)
 
 Нужны Python 3.11+ и git. Команды для Windows (PowerShell или терминал VS Code); на Linux и macOS
 вместо `.venv\Scripts\activate` — `source .venv/bin/activate`.
@@ -215,7 +215,7 @@ python -m pytest -q             # → «135 passed», около полутор�
 Тест пересчёта Excel-книги выполняется, если установлен LibreOffice, иначе пропускается. Все сценарии
 выше прогоняются в CI на каждом коммите.
 
-### 3. Агентом в Claude Code
+### 3. Агентом в Claude Code (для ИТ)
 
 Откройте склонированную папку в Claude Code, соберите выпуск с ошибкой (`python -m pipeline.run --inject-error`)
 и попросите: «вызови агента blind-verifier и проверь выпуск». Агент
@@ -239,7 +239,7 @@ python -m pytest -q             # → «135 passed», около полутор�
 | `passports/` | паспорта блоков отчёта; [описание](docs/passports.md) |
 | `stress/` | стресс-тест: искажения, прогон, выборка для агента; [итог](docs/stress-test.md) |
 | `tests/` | ручной расчёт на маленькой книге, план-факт и тонны, отрицательные случаи контролей, пересчёт Excel, независимость проверки, паспорта, перевыпуск, стресс-тест |
-| `docs/` | методика, паспорта, стресс-тест, протоколы агента и второго мнения |
+| `docs/` | методика, паспорта, стресс-тест, протоколы агента и второго мнения, [документ для экономистов](docs/for-finance-team.md) |
 
 ## Ограничения
 
@@ -283,6 +283,10 @@ false alarm; as a second opinion GPT did the same, and GLM found 5 of 5 but bloc
 a gap in the methodology text, which a person then resolved. Six cases illustrate the process; they are
 not statistics ([stress test](docs/stress-test.md), [agent run](docs/agent-stress-run-v3.md),
 [second opinion](docs/second-opinion-run.md)).
+
+**For finance teams.** A plain-language guide for economists who have not worked with AI: who does what
+(program, AI agent, person), the new procedures and controls, AI risks and how they are covered, and a
+glossary ([in Russian](docs/for-finance-team.md)).
 
 To check it yourself, see «Как проверить самому»: the report and the Excel workbook in the browser, a local run in ten
 minutes (`--inject-error` plants a wrong number, `verifier.recompute` catches it), or the agent in Claude Code.
