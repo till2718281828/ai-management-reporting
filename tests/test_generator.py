@@ -58,14 +58,14 @@ def test_committed_data_is_fresh(data):
     """data/ в репозитории совпадает с прогоном генератора: генератор не правили без перегенерации."""
     out, *_ = data
     repo_data = Path(__file__).resolve().parents[1] / "data"
-    for name in ["journal.csv", "accounts.csv", "mapping.csv"]:
+    for name in ["journal.csv", "accounts.csv", "mapping.csv", "budget.csv", "volumes.csv"]:
         assert (repo_data / name).read_bytes() == (out / name).read_bytes(), name
 
 
 def test_data_opens_in_excel():
     """Исходники в UTF-8 с BOM: Excel двойным щелчком показывает кириллицу, а не квадраты."""
     repo_data = Path(__file__).resolve().parents[1] / "data"
-    for name in ["journal.csv", "accounts.csv", "mapping.csv", "commentary.csv"]:
+    for name in ["journal.csv", "accounts.csv", "mapping.csv", "commentary.csv", "budget.csv", "volumes.csv"]:
         assert (repo_data / name).read_bytes().startswith(b"\xef\xbb\xbf"), name
 
 
@@ -135,3 +135,83 @@ def test_stories(data):
     share = mat / rev
     others = share.drop("2026-07")
     assert share["2026-07"] > others.max() + 0.04
+
+
+# --- v3: бюджет и тонны --------------------------------------------------------------------------
+
+JOURNAL_V2_SHA256 = {  # журнал v2.0.1 (коммит 67f1e05): числа v1–v2 не меняются
+    "journal.csv": "ded6cccb18976445535563ddd27640e98b6819da87259b2f087dbdbf071f0e05",
+    "reissue/journal.csv": "d96e22f6eaf497847d05fe3a9ad248b020f79fa305f4473300178f640c0817e7",
+}
+BUDGET_ARTICLES = ["Выручка", "Материалы", "Персонал производства", "Энергия", "Ремонты",
+                   "Прочие производственные", "Коммерческие расходы", "Управленческие расходы",
+                   "Амортизация", "Проценты", "Прочие доходы и расходы", "Налог на прибыль"]
+
+
+@pytest.mark.parametrize("name", list(JOURNAL_V2_SHA256))
+def test_journal_unchanged_since_v2(data, name):
+    out, *_ = data
+    assert hashlib.sha256((out / name).read_bytes()).hexdigest() == JOURNAL_V2_SHA256[name]
+
+
+@pytest.mark.parametrize("name", ["budget.csv", "volumes.csv"])
+def test_plan_and_tonnes_same_in_reissue(data, name):
+    """План утверждён, тонны — отдельный учёт: при перевыпуске не меняются."""
+    out, *_ = data
+    assert (out / name).read_bytes() == (out / "reissue" / name).read_bytes()
+
+
+def test_budget_shape(data):
+    out, *_ = data
+    b = pd.read_csv(out / "budget.csv", dtype={"month": str}, encoding="utf-8-sig")
+    assert sorted(b["month"].unique()) == [f"2026-{m:02d}" for m in range(1, 13)]
+    assert set(b["article"]) == set(BUDGET_ARTICLES)
+    assert not b.duplicated(["month", "article"]).any()
+    raw = pd.read_csv(out / "budget.csv", dtype=str, encoding="utf-8-sig")["amount"]
+    assert raw.str.fullmatch(r"-?\d+\.\d{2}").all()
+    signs = b.groupby("article")["amount"].apply(lambda s: set((s > 0).tolist()))
+    assert signs["Выручка"] == {True}
+    for art in BUDGET_ARTICLES[1:10]:
+        assert signs[art] == {False}, art
+
+
+def test_budget_story(data):
+    """Бюджет: выручка выше факта (рост +10 % против +8 %), прокат по цене 2025, без списания."""
+    out, journal, *_ = data
+    b = pd.read_csv(out / "budget.csv", dtype={"month": str}, encoding="utf-8-sig")
+    rev = journal[journal["credit"] == "90.01"].groupby("month")["amount"].sum() - \
+        journal[journal["debit"] == "90.03"].groupby("month")["amount"].sum()
+    fact_9m = rev[[f"2026-{m:02d}" for m in range(1, 10)]].sum()
+    plan = b[b["article"] == "Выручка"].set_index("month")["amount"]
+    plan_9m = plan[[f"2026-{m:02d}" for m in range(1, 10)]].sum()
+    assert 1.005 < plan_9m / fact_9m < 1.05
+    mat = -b[b["article"] == "Материалы"].set_index("month")["amount"]
+    assert ((mat / plan).round(3) == 0.54).all()
+
+
+def test_volumes_shape_and_price(data):
+    """Тонны по трём видам; факт 2025-01..2026-09, план 2026; выручка на тонну 180–240 тыс. ₽ каждый месяц."""
+    out, journal, *_ = data
+    v = pd.read_csv(out / "volumes.csv", dtype={"month": str}, encoding="utf-8-sig")
+    raw = pd.read_csv(out / "volumes.csv", dtype=str, encoding="utf-8-sig")["tonnes"]
+    assert raw.str.fullmatch(r"\d+\.\d{3}").all()
+    assert set(v["product"]) == {"Каркасы зданий", "Опоры", "Ёмкости"}
+    fact = v[v["scenario"] == "факт"].groupby("month")["tonnes"].sum()
+    plan_t = v[v["scenario"] == "план"].groupby("month")["tonnes"].sum()
+    assert list(fact.index) == sorted(journal["month"].unique())
+    assert list(plan_t.index) == [f"2026-{m:02d}" for m in range(1, 13)]
+    rev = journal[journal["credit"] == "90.01"].groupby("month")["amount"].sum() - \
+        journal[journal["debit"] == "90.03"].groupby("month")["amount"].sum()
+    price = rev / fact
+    assert price.between(180_000, 240_000).all(), price
+    b = pd.read_csv(out / "budget.csv", dtype={"month": str}, encoding="utf-8-sig")
+    plan_rev = b[b["article"] == "Выручка"].set_index("month")["amount"]
+    assert (plan_rev / plan_t).between(180_000, 240_000).all()
+
+
+def test_plan_files_deterministic(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    generate(a)
+    generate(b)
+    for name in ["budget.csv", "volumes.csv"]:
+        assert (a / name).read_bytes() == (b / name).read_bytes(), name

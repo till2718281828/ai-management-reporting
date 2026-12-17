@@ -9,6 +9,11 @@
   accounts.csv  — план счетов (РСБУ, упрощённый): code, name, type (balance | pl)
   mapping.csv   — правила разноски ног проводок по статьям P&L: account, side, cost_item, article
   journal.csv   — проводки: entry_id, date, doc, debit, credit, amount, cost_item, description
+  budget.csv    — бюджет 2026, утверждённый в декабре 2025: month, article, amount (доходы плюс, расходы минус)
+  volumes.csv   — отгрузка в тоннах: month, product, scenario (факт | план), tonnes
+
+Бюджет и тонны считаются отдельным генератором случайных чисел (SEED_PLAN) после проводок: журнал
+от них не зависит и совпадает с v2 байт в байт. В выпуске 2 бюджет и тонны те же, что в выпуске 1.
 
 Выпуск 2 — тот же журнал, в который после отправки выпуска 1 попали две правки (REISSUE_*):
 поздняя проводка за прошлый месяц с доначислением налога и переклассификация одной проводки
@@ -83,6 +88,17 @@ ACCOUNTS = [
     ("99", "Прибыли и убытки", "pl"),
 ]
 
+# Бюджет 2026 (утверждён в декабре 2025) и тонны. Допущения бюджета — data/company.md.
+SEED_PLAN = 20251215
+PLAN_YEAR = 2026
+PLAN_GROWTH = 1.10                    # к 2025; факт вышел +8 %
+PLAN_INDEXATION = 1.07
+PLAN_REPAIRS = 7_300_000_00 * 1.05    # уровень 2025 с индексацией, износ парка в бюджет не заложен
+PLAN_INTEREST = 8_000_000_00
+# Вид продукции: доля в тоннах, выручка на тонну 2025 (₽); в 2026 цены выше на 5 %.
+PRODUCTS = [("Каркасы зданий", 0.60, 200_000), ("Опоры", 0.25, 180_000), ("Ёмкости", 0.15, 245_000)]
+PRICE_GROWTH = {2025: 1.00, 2026: 1.05}
+
 TECH = "тех"  # техническая нога: закрытие счетов, в статьи P&L не попадает
 MAPPING = [
     ("90.01", "C", "", "Выручка"),
@@ -124,7 +140,13 @@ MAPPING = [
 
 
 def rub(kop: int) -> str:
-    return f"{kop // 100}.{kop % 100:02d}"
+    sign, kop = ("-", -kop) if kop < 0 else ("", kop)
+    return f"{sign}{kop // 100}.{kop % 100:02d}"
+
+
+def thousands(kop: float) -> int:
+    """Бюджет в целых тысячах рублей (копейки, кратные 100 000)."""
+    return int(round(kop / 100_000)) * 100_000
 
 
 def split(total: int, n: int, rng: random.Random) -> list[int]:
@@ -293,6 +315,63 @@ def apply_reissue(led: Ledger) -> None:
     rows[0]["description"] = "Инструмент для станков (перенесено из ремонтов)"
 
 
+def build_budget() -> list[list]:
+    """Бюджет 2026 по статьям P&L помесячно, в копейках; знак как у ног: доходы плюс, расходы минус."""
+    rows = []
+    for m in range(1, 13):
+        rev = thousands(BASE_REVENUE * SEASON[m] * PLAN_GROWTH)
+        lines = {
+            "Выручка": rev,
+            "Материалы": -thousands(rev * MATERIAL_SHARE),
+            "Персонал производства": -thousands((26_000_000_00 * PLAN_INDEXATION + rev * 0.015) * (1 + INSURANCE_RATE)),
+            "Энергия": -thousands(rev * 0.030),
+            "Ремонты": -thousands(PLAN_REPAIRS),
+            "Прочие производственные": -thousands(4_500_000_00),
+            "Коммерческие расходы": -thousands(rev * 0.030 + 1_000_000_00),
+            "Управленческие расходы": -thousands(12_000_000_00 * PLAN_INDEXATION * (1 + INSURANCE_RATE)
+                                                 + 2_000_000_00 * PLAN_INDEXATION + 1_800_000_00),
+            "Амортизация": -thousands(11_500_000_00 * YEAR[PLAN_YEAR]["depreciation"] + 600_000_00),
+            "Проценты": -thousands(PLAN_INTEREST - 600_000_00),
+            "Прочие доходы и расходы": -thousands(1_000_000_00 - 0.4 * 950_000_00),
+        }
+        lines["Налог на прибыль"] = -thousands(sum(lines.values()) * PROFIT_TAX / 100)
+        rows += [[f"{PLAN_YEAR}-{m:02d}", art, amount] for art, amount in lines.items()]
+    return rows
+
+
+def net_revenue(led: Ledger, month: str) -> int:
+    return led.turnover(month, credit="90.01") - led.turnover(month, debit="90.03")
+
+
+def tonnes_by_product(revenue_kop: float, year: int, rng: random.Random | None) -> list[tuple[str, float]]:
+    """Разложить выручку на тонны по видам: доли тонн и цены с шумом (факт) или без (план)."""
+    shares = [share * (noise(rng, 0.08) if rng else 1) for _, share, _ in PRODUCTS]
+    total_share = sum(shares)
+    shares = [x / total_share for x in shares]
+    prices = [price * PRICE_GROWTH[year] * (noise(rng, 0.03) if rng else 1) for _, _, price in PRODUCTS]
+    total_t = revenue_kop / 100 / sum(sh * pr for sh, pr in zip(shares, prices))
+    return [(name, round(total_t * sh, 3)) for (name, _, _), sh in zip(PRODUCTS, shares)]
+
+
+def build_volumes(led: Ledger, budget: list[list]) -> list[list]:
+    rng = random.Random(SEED_PLAN)
+    rows = []
+    for y, m in MONTHS:
+        month = f"{y}-{m:02d}"
+        for name, t in tonnes_by_product(net_revenue(led, month), y, rng):
+            rows.append([month, name, "факт", f"{t:.3f}"])
+    plan_rev = {month: amount for month, art, amount in budget if art == "Выручка"}
+    for month, rev in plan_rev.items():
+        for name, t in tonnes_by_product(rev, PLAN_YEAR, None):
+            rows.append([month, name, "план", f"{t:.3f}"])
+    return rows
+
+
+def write_plan(out: Path, budget: list[list], volumes: list[list]) -> None:
+    write_csv(out / "budget.csv", ["month", "article", "amount"], [[mo, a, rub(k)] for mo, a, k in budget])
+    write_csv(out / "volumes.csv", ["month", "product", "scenario", "tonnes"], volumes)
+
+
 def write_release(out: Path, led: Ledger) -> None:
     out.mkdir(parents=True, exist_ok=True)
     write_csv(out / "accounts.csv", ["code", "name", "type"], ACCOUNTS)
@@ -305,10 +384,15 @@ def write_release(out: Path, led: Ledger) -> None:
 def generate(out: Path) -> None:
     """Выпуск 1 — в out, выпуск 2 (перевыпуск) — в out/reissue."""
     out = Path(out)
-    write_release(out, build_ledger())
+    base = build_ledger()
+    write_release(out, base)
+    budget = build_budget()
+    volumes = build_volumes(base, budget)
+    write_plan(out, budget, volumes)
     led = build_ledger()
     apply_reissue(led)
     write_release(out / REISSUE_DIR, led)
+    write_plan(out / REISSUE_DIR, budget, volumes)
 
 
 if __name__ == "__main__":

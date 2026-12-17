@@ -152,7 +152,8 @@ def _deviations(n: Numbers, registry: pd.DataFrame, commentary: pd.DataFrame, yt
     dev = registry[(registry["measure"] == measure) & (registry["period"] == period)]
     dev = dev[dev["value"].abs() >= DEVIATION_FLOOR_RUB]
     dev = dev.reindex(dev["value"].abs().sort_values(ascending=False).index).head(DEVIATIONS_MAX)
-    causes = dict(zip(commentary["article"], commentary["cause"]))
+    ly = commentary[commentary["base"] == "прошлый год"] if "base" in commentary else commentary
+    causes = dict(zip(ly["article"], ly["cause"]))
     revenue_word = "росте" if n.value("Выручка", "изменение %", period) > 0 else "снижении"
     items = []
     for article, value in zip(dev["indicator"], dev["value"]):
