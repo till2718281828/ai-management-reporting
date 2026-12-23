@@ -117,7 +117,7 @@ Excel — есть паспорт: назначение, источник, фо�
 
 ## Из практики
 
-Механика взята из работы финансовой службы группы компаний, которую я веду; здесь она переписана на
+Механика взята из моей практики в финансовой службе группы компаний; здесь она переписана на
 вымышленных данных:
 
 - регулярный обзор для собственника, где каждое число проходит через реестр и сверяется скриптом;
@@ -302,7 +302,7 @@ glossary ([in Russian](docs/for-finance-team.md)).
 To check it yourself, see «Как проверить самому»: the report and the Excel workbook in the browser, a local run in ten
 minutes (`--inject-error` plants a wrong number, `verifier.recompute` catches it), or the agent in Claude Code.
 
-The mechanics come from the finance function of a group of companies I run, rewritten on fictional data.
+The mechanics come from my own practice in the finance function of a group of companies, rewritten on fictional data.
 
 ---
 
